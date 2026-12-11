@@ -121,12 +121,17 @@ Boundary behavior and interpretation:
 Parameter sensitivity uses **one-at-a-time low/high perturbations** while
 holding the other seven assumptions fixed:
 
-- Volume parameters (`startingWaterUse`, `savingsPotential`): `±20%` of base.
+- Volume parameters (`startingWaterUse`, `savingsPotential`): approximately
+  `±20%` of the configured base when nonzero. When the base is zero, the engine
+  uses a fallback delta equal to `min(max(step, 5% of allowed range), allowed range)`
+  — currently `40 M m³/yr` for `startingWaterUse` (`0 → 40`) and `100 M m³/yr`
+  for `savingsPotential` (`0 → 100`).
 - Rate parameters (`aiGrowthRate`, `efficiencyImprovement`): `±0.02`/yr.
 - Share parameters (`interventionEffectiveness`, `adoptionRate`,
   `realizationFactor`, `attributionFraction`): `±0.20`.
-- All probes are clamped to slider bounds (`PARAMETER_LIMITS`) and capped at
-  `1,200` simulated paths.
+- All probes are clamped to legal slider bounds (`PARAMETER_LIMITS`) and capped
+  at `1,200` simulated paths. Near lower or upper parameter boundaries, the
+  resulting low/high perturbations can be asymmetric.
 - Baseline runs at `config.seed`; each parameter's low/high probe pair shares a
   deterministic offset seed `config.seed + (index * 17 + 3)`. Because all eight
   parameters draw sequentially from one `FastPRNG` stream and truncated-normal
@@ -157,7 +162,7 @@ into three contextual comparators:
 From the repository root:
 
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
@@ -166,6 +171,11 @@ npm run build
 npm run typecheck
 npm test
 ```
+
+The Vite dev server binds `0.0.0.0:3000` with restricted `allowedHosts`
+(localhost and loopback defaults only). If a reverse proxy or remote browser
+accesses the dev server via an external hostname, pass a comma-separated list of
+exact hostnames (no wildcards) via `DEV_ALLOWED_HOSTS`.
 
 ## Inputs and outputs
 

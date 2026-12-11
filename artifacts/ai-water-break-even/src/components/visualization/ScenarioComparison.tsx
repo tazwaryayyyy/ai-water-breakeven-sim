@@ -21,6 +21,8 @@ interface ScenarioComparisonProps {
   outcomes: ScenarioOutcome[];
   horizon: number;
   onApply: (scenarioName: string) => void;
+  /** Disable scenario loading while displayed outcomes are stale or recomputing. */
+  loadDisabled?: boolean;
 }
 
 function ScenarioTooltip({
@@ -54,9 +56,15 @@ function ScenarioTooltip({
 /**
  * Baseline vs Accelerated Savings vs High Growth: median net-balance
  * trajectories with per-scenario break-even stats. Rows include Load buttons
- * that apply the scenario's assumptions into the controls.
+ * that apply the scenario's assumptions into the controls when results match
+ * the active configuration.
  */
-export function ScenarioComparison({ outcomes, horizon, onApply }: ScenarioComparisonProps) {
+export function ScenarioComparison({
+  outcomes,
+  horizon,
+  onApply,
+  loadDisabled = false,
+}: ScenarioComparisonProps) {
   // The engine clamps probability cutoffs to the horizon; label the actual
   // applicable cutoff so a short horizon is never presented as a Y30 result.
   const cutoff = Math.min(30, horizon);
@@ -79,6 +87,15 @@ export function ScenarioComparison({ outcomes, horizon, onApply }: ScenarioCompa
       className="xl:col-span-5"
       footer="Scenario passes run at a capped path count (up to 2,500) for responsiveness; the main ensemble stays at full size."
     >
+      {loadDisabled && (
+        <p
+          role="status"
+          data-testid="scenario-load-paused-note"
+          className="mb-3 border border-teal/40 bg-teal/[0.07] px-3 py-2 text-xs leading-relaxed text-ink"
+        >
+          Scenario loading is paused while results recompute for updated settings.
+        </p>
+      )}
       {outcomes.length > 0 && (
         <p className="sr-only">
           Scenario comparison over {horizon} years.{' '}
@@ -153,6 +170,12 @@ export function ScenarioComparison({ outcomes, horizon, onApply }: ScenarioCompa
               <Button
                 size="sm"
                 variant="outline"
+                disabled={loadDisabled}
+                title={
+                  loadDisabled
+                    ? 'Scenario loading is paused while results recompute'
+                    : `Load ${outcome.name} assumptions`
+                }
                 aria-label={`Load ${outcome.name} assumptions`}
                 onClick={() => onApply(outcome.name)}
               >

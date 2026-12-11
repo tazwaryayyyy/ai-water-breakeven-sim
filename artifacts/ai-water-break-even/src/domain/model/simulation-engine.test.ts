@@ -471,6 +471,48 @@ describe('sensitivity probes', () => {
     }
   });
 
+  it('uses the documented fallback delta for zero-baseline volume parameters', () => {
+    for (const key of ['startingWaterUse', 'savingsPotential'] as const) {
+      const { min, max, step } = PARAMETER_LIMITS[key];
+      const range = max - min;
+      const expectedDelta = Math.min(Math.max(step, range * 0.05), range);
+      const { low, high } = sensitivityProbeValues(key, 0);
+      expect(low).toBe(min);
+      expect(high).toBe(expectedDelta);
+    }
+    expect(sensitivityProbeValues('startingWaterUse', 0)).toEqual({ low: 0, high: 40 });
+    expect(sensitivityProbeValues('savingsPotential', 0)).toEqual({ low: 0, high: 100 });
+  });
+
+  it('uses +/-20% probes for interior nonzero volume parameters', () => {
+    const startBase = 200;
+    expect(sensitivityProbeValues('startingWaterUse', startBase)).toEqual({
+      low: startBase * 0.8,
+      high: startBase * 1.2,
+    });
+    const savingsBase = 1000;
+    expect(sensitivityProbeValues('savingsPotential', savingsBase)).toEqual({
+      low: savingsBase * 0.8,
+      high: savingsBase * 1.2,
+    });
+  });
+
+  it('clamps asymmetrically near lower and upper parameter boundaries', () => {
+    const startMax = PARAMETER_LIMITS.startingWaterUse.max;
+    const startAtMax = sensitivityProbeValues('startingWaterUse', startMax);
+    expect(startAtMax.low).toBe(startMax * 0.8);
+    expect(startAtMax.high).toBe(startMax);
+    expect(startMax - startAtMax.low).toBeGreaterThan(startAtMax.high - startMax);
+
+    const savingsMax = PARAMETER_LIMITS.savingsPotential.max;
+    const savingsAtMax = sensitivityProbeValues('savingsPotential', savingsMax);
+    expect(savingsAtMax.low).toBe(savingsMax * 0.8);
+    expect(savingsAtMax.high).toBe(savingsMax);
+
+    const growthNearMin = sensitivityProbeValues('aiGrowthRate', 0.005);
+    expect(growthNearMin).toEqual({ low: 0, high: 0.025 });
+  });
+
   it('respects the slider maximum for growth and efficiency probes', () => {
     expect(sensitivityProbeValues('aiGrowthRate', 0.2).high).toBeLessThanOrEqual(0.2);
     expect(sensitivityProbeValues('efficiencyImprovement', 0.08).high).toBeLessThanOrEqual(0.08);

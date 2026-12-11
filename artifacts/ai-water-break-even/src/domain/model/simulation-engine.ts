@@ -391,10 +391,12 @@ export function runSync(
 
 /**
  * Low/high probe values for one parameter, always within its PARAMETER_LIMITS
- * bounds. Volume parameters use a ±20% relative perturbation; share and rate
- * parameters use fixed deltas. A zero-valued base falls back to a perturbation
- * derived from the legal range and step so every parameter receives a
- * meaningful, nonzero probe.
+ * bounds. Nonzero volume parameters use a ±20% relative perturbation; rate
+ * parameters use ±0.02/yr; share parameters use ±0.20. When a volume base
+ * is zero (`delta <= 0`), the fallback delta is
+ * `Math.min(Math.max(step, range * 0.05), range)` (40 M m³/yr for
+ * `startingWaterUse` and 100 M m³/yr for `savingsPotential`). Because values
+ * clamp to `[min, max]`, probes near parameter boundaries are asymmetric.
  */
 export function sensitivityProbeValues(key: ParameterKey, base: number): { low: number; high: number } {
   const { min, max, step } = PARAMETER_LIMITS[key];

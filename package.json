@@ -6,7 +6,6 @@
     "dev": "npm run dev --workspace=artifacts/ai-water-break-even",
     "build": "npm run build --workspace=artifacts/ai-water-break-even",
     "typecheck": "npm run typecheck --workspace=artifacts/ai-water-break-even",
-    "lint": "npm run lint --workspace=artifacts/ai-water-break-even",
     "test": "npm run test --workspace=artifacts/ai-water-break-even"
   },
   "private": true,

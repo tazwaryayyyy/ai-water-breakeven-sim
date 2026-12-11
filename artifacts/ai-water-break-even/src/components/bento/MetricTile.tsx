@@ -155,7 +155,7 @@ export function MetricTile({ result, sensitivity, isStale = false }: MetricTileP
       className="xl:col-span-8"
       actions={
         isStale ? (
-          <span className="border border-teal/40 bg-teal/[0.07] px-2 py-1 text-xs font-medium text-teal">
+          <span className="border border-teal/40 bg-teal/[0.07] px-2 py-1 text-xs font-medium text-ink">
             Previous run shown
           </span>
         ) : undefined

@@ -114,6 +114,7 @@ export default function App() {
     config,
     setConfig,
     result,
+    resultMetric,
     isStale,
     error,
     computing,
@@ -135,6 +136,7 @@ export default function App() {
   const { exportCSV, exportJSON, exportPNG } = useExport(result, !exportsDisabled);
 
   const applyScenarioByName = (name: string) => {
+    if (isStale || computing.isComputing) return;
     const definition = SCENARIO_DEFINITIONS.find((entry) => entry.name === name);
     if (!definition) return;
     setConfig(definition.derive(config));
@@ -192,9 +194,9 @@ export default function App() {
             role="status"
             aria-live="polite"
             data-testid="stale-result-banner"
-            className="mt-4 border border-teal/40 bg-teal/[0.07] px-4 py-3 text-sm leading-relaxed text-ink"
+            className="mt-4 border border-teal/50 bg-teal/[0.07] px-4 py-3 text-sm leading-relaxed text-ink"
           >
-            <strong className="font-semibold text-teal">
+            <strong className="font-semibold text-ink">
               {error
                 ? 'Showing previous completed run (latest run failed):'
                 : 'Recomputing for updated settings — showing previous completed run:'}
@@ -312,8 +314,10 @@ export default function App() {
 
             <SensitivityTornado
               results={result?.sensitivity ?? []}
-              metric={sensitivityMetric}
-              horizon={resultHorizon}
+              selectedMetric={sensitivityMetric}
+              resultMetric={resultMetric ?? sensitivityMetric}
+              resultHorizon={resultHorizon}
+              selectedHorizon={config.horizon}
               onMetricChange={simulation.setSensitivityMetric}
             />
             {result && (
@@ -321,6 +325,7 @@ export default function App() {
                 outcomes={result.scenarios}
                 horizon={resultHorizon}
                 onApply={applyScenarioByName}
+                loadDisabled={isStale || computing.isComputing}
               />
             )}
           </BentoGrid>

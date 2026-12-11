@@ -21,7 +21,7 @@ const RUST = '#a34926';
 const GRID = 'rgba(63,56,44,0.10)';
 const TEXT = '#645c50';
 
-function formatMetricValue(metric: SensitivityMetric, value: number): string {
+export function formatSensitivityValue(metric: SensitivityMetric, value: number): string {
   switch (metric) {
     case 'finalBalance':
       return `${formatWater(value)} M m³`;
@@ -67,7 +67,7 @@ function buildRows(results: SensitivityResult[]): { rows: TornadoRow[]; axisMin:
   return { rows, axisMin, axisMax };
 }
 
-function TornadoTooltip({
+export function TornadoTooltip({
   active,
   payload,
   baseline,
@@ -85,29 +85,35 @@ function TornadoTooltip({
       <div className="mb-2 font-semibold text-ink">{row.label}</div>
       <div className="flex justify-between gap-6 tabular-nums">
         <span className="text-ink-soft">Outcome at low setting</span>
-        <span className="font-medium text-ink">{formatMetricValue(metric, row.low)}</span>
+        <span className="font-medium text-ink">{formatSensitivityValue(metric, row.low)}</span>
       </div>
       <div className="flex justify-between gap-6 tabular-nums">
         <span className="text-ink-soft">Outcome at high setting</span>
-        <span className="font-medium text-ink">{formatMetricValue(metric, row.high)}</span>
+        <span className="font-medium text-ink">{formatSensitivityValue(metric, row.high)}</span>
       </div>
       <div className="mt-1.5 flex justify-between gap-6 border-t border-dashed border-line pt-1.5 tabular-nums">
         <span className="text-muted">Baseline outcome</span>
-        <span className="text-ink-soft">{formatMetricValue(metric, baseline)}</span>
+        <span className="text-ink-soft">{formatSensitivityValue(metric, baseline)}</span>
       </div>
     </div>
   );
 }
 
-interface SensitivityTornadoProps {
+export interface SensitivityTornadoProps {
   results: SensitivityResult[];
-  metric: SensitivityMetric;
-  horizon: number;
+  /** Metric currently selected by the user for the next/in-flight simulation. */
+  selectedMetric: SensitivityMetric;
+  /** Metric used to compute the currently displayed `results`. */
+  resultMetric: SensitivityMetric;
+  /** Horizon of the completed result (kept explicit for interpretation). */
+  resultHorizon: number;
+  /** Active configuration horizon determining selectable metrics. */
+  selectedHorizon: number;
   onMetricChange: (metric: SensitivityMetric) => void;
 }
 
 /** Metric options whose probability milestone falls within the horizon. */
-function metricOptions(horizon: number): SensitivityMetric[] {
+export function selectableSensitivityMetrics(horizon: number): SensitivityMetric[] {
   return (Object.keys(SENSITIVITY_METRIC_LABELS) as SensitivityMetric[])
     .filter((key) => key !== 'probability30' || horizon >= 30)
     .filter((key) => key !== 'probability50' || horizon >= 50);
@@ -116,11 +122,23 @@ function metricOptions(horizon: number): SensitivityMetric[] {
 /**
  * One-at-a-time low/high tornado ranking all eight parameters by outcome
  * swing |high − low| with the remaining seven assumptions held fixed.
+ *
+ * Always formats displayed bars, axes, tooltips, and accessible descriptions
+ * using `resultMetric` (never `selectedMetric`) so a previous completed run is
+ * never mislabeled while a new metric is computing.
  */
-export function SensitivityTornado({ results, metric, horizon, onMetricChange }: SensitivityTornadoProps) {
+export function SensitivityTornado({
+  results,
+  selectedMetric,
+  resultMetric,
+  resultHorizon,
+  selectedHorizon,
+  onMetricChange,
+}: SensitivityTornadoProps) {
   const { rows, axisMin, axisMax } = useMemo(() => buildRows(results), [results]);
   const baseline = results[0]?.baseline ?? 0;
   const topResult = results[0];
+  const metricPending = results.length > 0 && selectedMetric !== resultMetric;
 
   return (
     <Tile
@@ -134,11 +152,11 @@ export function SensitivityTornado({ results, metric, horizon, onMetricChange }:
           Outcome
           <select
             aria-label="Sensitivity outcome"
-            value={metric}
+            value={selectedMetric}
             onChange={(event) => onMetricChange(event.target.value as SensitivityMetric)}
             className="min-h-8 cursor-pointer border border-line bg-surface px-2.5 py-1 text-xs text-ink focus-visible:outline-2 focus-visible:outline-teal"
           >
-            {metricOptions(horizon).map((key) => (
+            {selectableSensitivityMetrics(selectedHorizon).map((key) => (
               <option key={key} value={key}>
                 {SENSITIVITY_METRIC_LABELS[key]}
               </option>
@@ -150,13 +168,24 @@ export function SensitivityTornado({ results, metric, horizon, onMetricChange }:
         'One-at-a-time low/high probes run up to 1,200 paths with paired deterministic seeds per parameter (others held fixed), ranked by output swing |high − low|. This shows local perturbation response, not variance-based global sensitivity or share of total uncertainty. Mean capped crossing year caps non-crossing paths at the horizon.'
       }
     >
+      {metricPending && (
+        <p
+          role="status"
+          data-testid="sensitivity-metric-stale-note"
+          className="mb-3 border border-teal/40 bg-teal/[0.07] px-3 py-2 text-xs leading-relaxed text-ink"
+        >
+          Showing the previous completed results using{' '}
+          <strong className="font-semibold">{SENSITIVITY_METRIC_LABELS[resultMetric]}</strong>.{' '}
+          {SENSITIVITY_METRIC_LABELS[selectedMetric]} will appear after recomputation.
+        </p>
+      )}
       {topResult && (
-        <p className="sr-only">
-          One-at-a-time sensitivity tornado for {SENSITIVITY_METRIC_LABELS[metric]}. Largest output
-          response under the selected perturbations is {topResult.label} (from{' '}
-          {formatMetricValue(metric, topResult.low)} at low setting to{' '}
-          {formatMetricValue(metric, topResult.high)} at high setting; baseline{' '}
-          {formatMetricValue(metric, baseline)}).
+        <p className="sr-only" data-testid="sensitivity-sr-summary">
+          One-at-a-time sensitivity tornado for {SENSITIVITY_METRIC_LABELS[resultMetric]} over{' '}
+          {resultHorizon} years. Largest output response under the selected perturbations is{' '}
+          {topResult.label} (from {formatSensitivityValue(resultMetric, topResult.low)} at low
+          setting to {formatSensitivityValue(resultMetric, topResult.high)} at high setting; baseline{' '}
+          {formatSensitivityValue(resultMetric, baseline)}).
         </p>
       )}
       <div className="h-[330px] w-full" aria-hidden="true">
@@ -174,7 +203,7 @@ export function SensitivityTornado({ results, metric, horizon, onMetricChange }:
               tickLine={false}
               axisLine={{ stroke: GRID }}
               tick={{ fill: TEXT, fontSize: 11 }}
-              tickFormatter={(value: number) => formatMetricValue(metric, value)}
+              tickFormatter={(value: number) => formatSensitivityValue(resultMetric, value)}
             />
             <YAxis
               type="category"
@@ -186,7 +215,7 @@ export function SensitivityTornado({ results, metric, horizon, onMetricChange }:
             />
             <Tooltip
               cursor={{ fill: 'rgba(63,56,44,0.04)' }}
-              content={<TornadoTooltip baseline={baseline} metric={metric} />}
+              content={<TornadoTooltip baseline={baseline} metric={resultMetric} />}
             />
             <Bar dataKey="offset" stackId="tornado" fill="transparent" isAnimationActive={false} />
             <Bar
