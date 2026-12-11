@@ -1,19 +1,28 @@
 /**
- * CSV / JSON / high-DPI PNG export for the current ensemble.
+ * Ensemble Summary CSV / Reproducibility JSON / high-DPI PNG export.
  *
- * The CSV uses one rectangular tidy schema (record, series, year, statistic,
- * value, unit) covering quantile trajectories, the break-even distribution,
- * scenario results, run metadata, and the model assumptions. JSON snapshots
- * the full model state — including sampling assumptions and calculation
- * definitions — for reproducibility; PNG re-renders the main chart SVG onto
- * an offscreen canvas at 3× scale.
+ * The CSV is an ensemble summary (not individual path-level observations) in
+ * one rectangular tidy schema (record, series, year, statistic, value, unit)
+ * covering quantile summaries, break-even counts, scenario medians, run
+ * metadata, and model assumptions. JSON snapshots the full model state —
+ * including structural constants, sampling assumptions, sensitivity method,
+ * and calculation definitions — for reproducibility; PNG re-renders the main
+ * chart SVG onto an offscreen canvas at 3× scale.
  */
 
 import { useCallback } from 'react';
-import { SAMPLING_SPEC } from '@/domain/model/simulation-engine';
+import {
+  SAMPLING_SPEC,
+  SCENARIO_SIM_CAP,
+  SENSITIVITY_SIM_CAP,
+  STRUCTURAL_ASSUMPTIONS,
+} from '@/domain/model/simulation-engine';
 import { MODEL_VERSION, type SimulationResult } from '@/domain/model/types';
 
 const PNG_SCALE = 3;
+
+export const ENSEMBLE_SUMMARY_CSV_FILENAME = 'ai-water-break-even-ensemble-summary.csv';
+export const REPRODUCIBILITY_JSON_FILENAME = 'ai-water-break-even-simulation.json';
 
 const CSV_HEADER = ['record', 'series', 'year', 'statistic', 'value', 'unit'];
 
@@ -41,7 +50,7 @@ function csvRow(fields: Array<string | number>): string {
   return fields.map(csvEscape).join(',');
 }
 
-/** Build the rectangular tidy CSV for the current ensemble. */
+/** Build the rectangular tidy Ensemble Summary CSV for a completed run. */
 export function buildEnsembleCSV(result: SimulationResult): string {
   const { summary } = result;
   const { years, burden, savings, balance, breakEvenCounts, config } = summary;
@@ -52,6 +61,14 @@ export function buildEnsembleCSV(result: SimulationResult): string {
   rows.push(['meta', 'run', '', 'horizon', config.horizon, 'years']);
   rows.push(['meta', 'run', '', 'simulations', config.simulations, 'paths']);
   rows.push(['meta', 'run', '', 'volumes', 'millions of cubic meters', '']);
+  rows.push([
+    'meta',
+    'run',
+    '',
+    'summary_scope',
+    'Ensemble summary only (quantiles, break-even counts, scenario medians); does not contain individual path-level observations.',
+    '',
+  ]);
   rows.push([
     'meta',
     'run',
@@ -118,8 +135,18 @@ export function buildReproducibilityPayload(result: SimulationResult) {
       burdenEquation: 'W_b(t) = W0 * (1 + g_ai)^t * (1 - e_water)^t (cumulative sum)',
       savingsEquation:
         'W_s(t) = S0 * 1.022^t * (1 - e^(-0.105*t)) * adoption * effectiveness * realization * attribution (cumulative sum)',
+      structuralAssumptions: {
+        ...STRUCTURAL_ASSUMPTIONS,
+        note: 'savingsGrowthMultiplier (1.022/yr) and adoptionSaturationRate (0.105/yr) are fixed illustrative model constants, not empirical findings.',
+      },
+      scenarioComparisonCapPaths: SCENARIO_SIM_CAP,
       sensitivity: {
-        method: 'one-at-a-time low/high probes with paired deterministic seeds',
+        method: 'one-at-a-time low/high perturbations holding all other assumptions fixed (not variance-based global sensitivity)',
+        capPaths: SENSITIVITY_SIM_CAP,
+        seedStrategy:
+          'baseline uses config.seed; each parameter low/high probe pair shares config.seed + (index * 17 + 3)',
+        rejectionSamplingNote:
+          'Parameters draw sequentially from one FastPRNG stream per path; bounded rejection sampling and zero-draw boundary pins can shift downstream draws when a parameter is perturbed.',
         metrics: {
           finalBalance: 'median final-year net balance across paths',
           probability30: 'share of paths with sustained crossing by year min(30, horizon)',
@@ -155,27 +182,28 @@ function downloadBlob(blob: Blob, filename: string): void {
   URL.revokeObjectURL(url);
 }
 
-export function useExport(result: SimulationResult | null) {
+export function useExport(result: SimulationResult | null, canExport = Boolean(result)) {
   const exportCSV = useCallback(() => {
-    if (!result) return;
+    if (!result || !canExport) return;
     downloadBlob(
       new Blob([buildEnsembleCSV(result)], { type: 'text/csv;charset=utf-8' }),
-      'ai-water-break-even-ensemble.csv',
+      ENSEMBLE_SUMMARY_CSV_FILENAME,
     );
-  }, [result]);
+  }, [result, canExport]);
 
   const exportJSON = useCallback(() => {
-    if (!result) return;
+    if (!result || !canExport) return;
     downloadBlob(
       new Blob([JSON.stringify(buildReproducibilityPayload(result), null, 2)], {
         type: 'application/json',
       }),
-      'ai-water-break-even-simulation.json',
+      REPRODUCIBILITY_JSON_FILENAME,
     );
-  }, [result]);
+  }, [result, canExport]);
 
   const exportPNG = useCallback(
     (selector: string, filename = 'ai-water-break-even-chart.png') => {
+      if (!result || !canExport) return;
       const svg = document.querySelector<SVGSVGElement>(`${selector} svg`);
       if (!svg) return;
       const width = svg.clientWidth || 1200;
@@ -208,7 +236,7 @@ export function useExport(result: SimulationResult | null) {
       image.onerror = () => URL.revokeObjectURL(svgUrl);
       image.src = svgUrl;
     },
-    [],
+    [result, canExport],
   );
 
   return { exportCSV, exportJSON, exportPNG };

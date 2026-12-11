@@ -1,6 +1,6 @@
 import { type CSSProperties } from 'react';
 import { formatInt } from '@/lib/format';
-import { PARAMETER_LABELS, PARAMETER_LIMITS, type ParameterKey } from '@/domain/model/types';
+import { PARAMETER_LABELS, type ParameterKey } from '@/domain/model/types';
 
 export interface ParameterSpec {
   key: ParameterKey;
@@ -86,7 +86,7 @@ interface ParameterScrubberProps {
 /**
  * Precision slider with tactile feedback: filled track to the thumb,
  * endpoint scales, and a live tabular-numeral readout. The native range
- * input keeps full keyboard and assistive-tech behaviour for free.
+ * input keeps full keyboard and assistive-tech behaviour intact.
  */
 export function ParameterScrubber({
   label,
@@ -102,27 +102,29 @@ export function ParameterScrubber({
 }: ParameterScrubberProps) {
   const fill = max > min ? ((value - min) / (max - min)) * 100 : 0;
   const shown = display ? display(value) : String(value);
+  const hintId = testId && hint ? `${testId}-hint` : undefined;
 
   return (
-    <div className="group">
-      <div className="flex items-baseline justify-between gap-3">
-        <label htmlFor={testId} className="text-[11px] font-semibold text-ink">
+    <div className="group min-w-0">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <label htmlFor={testId} className="text-sm font-semibold text-ink">
           {label}
         </label>
         <span className="flex items-baseline gap-1.5">
-          <span className="font-display text-[15px] leading-none text-ink tabular-nums transition-transform duration-75 origin-right group-hover:scale-[1.04]">
+          <span className="font-display text-base leading-none text-ink tabular-nums">
             {shown}
           </span>
-          {unit && <span className="text-[9px] uppercase tracking-[0.1em] text-muted">{unit}</span>}
+          {unit && <span className="text-xs text-muted">{unit}</span>}
         </span>
       </div>
       <input
         id={testId}
         data-testid={testId}
         aria-label={label}
+        aria-describedby={hintId}
         type="range"
         inputMode="decimal"
-        className="scrubber mt-2.5 w-full"
+        className="scrubber mt-1.5 w-full"
         style={{ '--fill': `${fill}%` } as CSSProperties}
         value={value}
         min={min}
@@ -130,11 +132,15 @@ export function ParameterScrubber({
         step={step}
         onChange={(event) => onChange(Number(event.target.value))}
       />
-      <div className="mt-1 flex justify-between text-[9.5px] text-muted tabular-nums">
+      <div className="mt-0.5 flex justify-between text-xs text-muted tabular-nums">
         <span>{display ? display(min) : min}</span>
         <span>{display ? display(max) : max}</span>
       </div>
-      {hint && <p className="mt-1 text-[10.5px] leading-snug text-muted">{hint}</p>}
+      {hint && (
+        <p id={hintId} className="mt-1 text-xs leading-snug text-muted">
+          {hint}
+        </p>
+      )}
     </div>
   );
 }

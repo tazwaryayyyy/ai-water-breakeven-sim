@@ -24,9 +24,10 @@ export default defineConfig({
     },
   },
   server: {
-    port: 5173,
+    port: 3000,
     strictPort: false,
     host: '0.0.0.0',
+    allowedHosts: true,
     fs: {
       strict: true,
     },

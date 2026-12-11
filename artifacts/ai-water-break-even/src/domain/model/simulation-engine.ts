@@ -44,10 +44,23 @@ import {
   type SummaryWire,
 } from './types';
 
+/** Fixed annual adoption-saturation rate (1 − e^(−0.105·t), half-life ≈ 6.6 yr). */
+export const ADOPTION_SATURATION_RATE = 0.105;
 /** Adoption lag factor: e^(−0.105) — half-life of the S-curve ≈ 6.6 years. */
-const ADOPTION_LAG = Math.exp(-0.105);
-/** Annual growth of the savings potential base. */
-const SAVINGS_GROWTH = 1.022;
+const ADOPTION_LAG = Math.exp(-ADOPTION_SATURATION_RATE);
+/** Fixed annual growth multiplier of the savings potential base (2.2%/yr). */
+export const SAVINGS_GROWTH = 1.022;
+
+/**
+ * Fixed structural constants embedded in the path equations. These are
+ * illustrative model assumptions rather than empirically fitted parameters.
+ */
+export const STRUCTURAL_ASSUMPTIONS = {
+  savingsGrowthMultiplier: SAVINGS_GROWTH,
+  adoptionSaturationRate: ADOPTION_SATURATION_RATE,
+  accountingBoundary:
+    'Global aggregated volume comparison; geography, water source, scarcity, timing, and consumptive-use differences are not modeled.',
+} as const;
 
 export interface SamplingSpecEntry {
   distribution: 'lognormal-multiplier' | 'truncated-normal';
@@ -96,9 +109,9 @@ export function sampleBoundedParameter(
 export const SIMULATION_CHUNK = 2500;
 
 /** Sensitivity passes cap the run count to stay interactive. */
-const SENSITIVITY_SIM_CAP = 1200;
+export const SENSITIVITY_SIM_CAP = 1200;
 /** Scenario comparison cap. */
-const SCENARIO_SIM_CAP = 2500;
+export const SCENARIO_SIM_CAP = 2500;
 
 export interface EngineMatrices {
   burden: Float64Array;
@@ -434,9 +447,15 @@ export function sensitivitySeedOffset(index: number): number {
 }
 
 /**
- * Run the paired low/high probes for one parameter. Both probes use the same
- * seed offset (paired seeds) so their difference reflects the parameter, not
- * sampling noise.
+ * Run the paired low/high probes for one parameter. Both probes share the same
+ * deterministic seed offset (`config.seed + sensitivitySeedOffset(index)`),
+ * while the baseline reference uses `config.seed`. Because all eight parameters
+ * per path draw sequentially from one FastPRNG stream and truncated-normal
+ * parameters use bounded rejection sampling (with zero draws consumed at exact
+ * bounds), perturbing a parameter can change the number of draws consumed for
+ * that parameter and shift downstream draws within a path. Paired seeds
+ * therefore provide approximate variance reduction rather than strict Common
+ * Random Numbers across all parameters.
  */
 export function runSensitivityProbe(
   context: SensitivityContext,
@@ -469,10 +488,11 @@ export function runSensitivityProbe(
 }
 
 /**
- * One-low/one-high sensitivity across all eight parameters. Each probe is a
- * capped Monte Carlo run with its own deterministic seed offset so probes
- * stay independent yet reproducible. See createSensitivityContext /
- * runSensitivityProbe for the per-probe pieces used by the worker.
+ * One-at-a-time low/high sensitivity probes across all eight parameters,
+ * holding the remaining seven assumptions fixed. Does not compute
+ * variance-based global sensitivity indices or share of total uncertainty.
+ * Each probe is a capped Monte Carlo run (up to 1,200 paths) with its own
+ * deterministic paired seed offset.
  */
 export function runSensitivityPass(
   config: ScenarioConfig,
@@ -501,7 +521,7 @@ export const SCENARIO_DEFINITIONS: ScenarioDefinition[] = [
   },
   {
     name: 'Accelerated Savings',
-    color: '#c98a2d',
+    color: '#9e6914',
     description: 'Higher adoption, effectiveness, realization, and efficiency.',
     derive: (config) => ({
       ...config,
@@ -519,7 +539,7 @@ export const SCENARIO_DEFINITIONS: ScenarioDefinition[] = [
   },
   {
     name: 'High Growth',
-    color: '#b3542e',
+    color: '#a34926',
     description: 'Faster AI expansion with weaker realized savings.',
     derive: (config) => ({
       ...config,

@@ -4,9 +4,9 @@ import { formatInt } from '@/lib/format';
 import type { SimulationSummary } from '@/domain/model/types';
 
 const TEAL = '#12766b';
-const RUST = '#b3542e';
+const RUST = '#a34926';
 const GRID = 'rgba(63,56,44,0.10)';
-const TEXT = '#6f675c';
+const TEXT = '#645c50';
 
 interface Bin {
   label: string;
@@ -49,7 +49,7 @@ function HistogramTooltip({
   if (!active || !payload?.[0]?.payload) return null;
   const bin = payload[0].payload;
   return (
-    <div className="border border-line bg-surface px-3 py-2 text-[11px] shadow-sm">
+    <div className="border border-line bg-surface px-3 py-2 text-xs shadow-sm">
       <div className="font-semibold text-ink">
         {bin.never ? 'Never breaks even' : `Years ${bin.label}`}
       </div>
@@ -64,32 +64,45 @@ function HistogramTooltip({
 export function DistributionChart({ summary }: { summary: SimulationSummary }) {
   const bins = useMemo(() => binBreakEvenYears(summary), [summary]);
   return (
-    <div data-testid="chart-break-even-distribution" className="h-[190px] w-full">
-      <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={bins} margin={{ top: 4, right: 4, left: 0, bottom: 0 }} barCategoryGap="18%">
-          <CartesianGrid stroke={GRID} vertical={false} />
-          <XAxis
-            dataKey="label"
-            tickLine={false}
-            axisLine={{ stroke: GRID }}
-            tick={{ fill: TEXT, fontSize: 9 }}
-            interval={0}
-          />
-          <YAxis
-            tickLine={false}
-            axisLine={false}
-            tick={{ fill: TEXT, fontSize: 9 }}
-            width={30}
-            tickFormatter={(value: number) => formatInt(value)}
-          />
-          <Tooltip cursor={{ fill: 'rgba(63,56,44,0.05)' }} content={<HistogramTooltip />} />
-          <Bar isAnimationActive={false} dataKey="count" radius={[1, 1, 0, 0]}>
-            {bins.map((bin) => (
-              <Cell key={bin.label} fill={bin.never ? RUST : TEAL} />
-            ))}
-          </Bar>
-        </BarChart>
-      </ResponsiveContainer>
+    <div data-testid="chart-break-even-distribution">
+      <p className="sr-only">
+        Histogram of sustained break-even years across {formatInt(summary.config.simulations)} simulated
+        paths over {summary.config.horizon} years.{' '}
+        {bins
+          .map((bin) =>
+            bin.never
+              ? `Never crosses: ${formatInt(bin.count)} paths (${(bin.share * 100).toFixed(1)}%).`
+              : `Years ${bin.label}: ${formatInt(bin.count)} paths.`,
+          )
+          .join(' ')}
+      </p>
+      <div className="h-[190px] w-full" aria-hidden="true">
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={bins} margin={{ top: 4, right: 4, left: 0, bottom: 0 }} barCategoryGap="18%">
+            <CartesianGrid stroke={GRID} vertical={false} />
+            <XAxis
+              dataKey="label"
+              tickLine={false}
+              axisLine={{ stroke: GRID }}
+              tick={{ fill: TEXT, fontSize: 11 }}
+              interval={0}
+            />
+            <YAxis
+              tickLine={false}
+              axisLine={false}
+              tick={{ fill: TEXT, fontSize: 11 }}
+              width={36}
+              tickFormatter={(value: number) => formatInt(value)}
+            />
+            <Tooltip cursor={{ fill: 'rgba(63,56,44,0.05)' }} content={<HistogramTooltip />} />
+            <Bar isAnimationActive={false} dataKey="count" radius={[1, 1, 0, 0]}>
+              {bins.map((bin) => (
+                <Cell key={bin.label} fill={bin.never ? RUST : TEAL} />
+              ))}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
     </div>
   );
 }

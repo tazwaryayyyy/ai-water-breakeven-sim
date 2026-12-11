@@ -10,7 +10,12 @@ import {
   unpackQuantiles,
 } from '@/domain/model/simulation-engine';
 import { DEFAULT_CONFIG, type ScenarioConfig, type SimulationResult } from '@/domain/model/types';
-import { buildEnsembleCSV, buildReproducibilityPayload, csvEscape } from './useExport';
+import {
+  buildEnsembleCSV,
+  buildReproducibilityPayload,
+  csvEscape,
+  ENSEMBLE_SUMMARY_CSV_FILENAME,
+} from './useExport';
 
 /** Build a full UI-facing result from production engine functions only. */
 function buildResult(overrides: Partial<ScenarioConfig> = {}): SimulationResult {
@@ -105,6 +110,10 @@ describe('buildEnsembleCSV', () => {
   const csv = buildEnsembleCSV(result);
   const lines = csv.split('\n');
 
+  it('uses an accurate Ensemble Summary CSV filename', () => {
+    expect(ENSEMBLE_SUMMARY_CSV_FILENAME).toBe('ai-water-break-even-ensemble-summary.csv');
+  });
+
   it('has a consistent rectangular schema on every row', () => {
     expect(lines.length).toBeGreaterThan(10);
     for (const line of lines) {
@@ -113,12 +122,18 @@ describe('buildEnsembleCSV', () => {
     expect(parseCsvLine(lines[0])).toEqual(['record', 'series', 'year', 'statistic', 'value', 'unit']);
   });
 
-  it('includes seed, horizon, simulation count, units, and model version', () => {
-    const meta = new Map(lines.map((line) => parseCsvLine(line)).filter((f) => f[0] === 'meta').map((f) => [f[3], f[4]]));
+  it('includes seed, horizon, simulation count, units, summary scope, and model version', () => {
+    const meta = new Map(
+      lines
+        .map((line) => parseCsvLine(line))
+        .filter((f) => f[0] === 'meta')
+        .map((f) => [f[3], f[4]]),
+    );
     expect(meta.get('seed')).toBe(String(result.summary.config.seed));
     expect(meta.get('horizon')).toBe(String(result.summary.config.horizon));
     expect(meta.get('simulations')).toBe(String(result.summary.config.simulations));
     expect(meta.get('volumes')).toBe('millions of cubic meters');
+    expect(meta.get('summary_scope')).toMatch(/not contain individual path-level observations/i);
     expect(meta.has('model_version')).toBe(true);
     expect(meta.has('full_payload')).toBe(true);
   });
@@ -154,7 +169,6 @@ describe('buildEnsembleCSV', () => {
     const scenarioRows = lines.map(parseCsvLine).filter((f) => f[0] === 'scenario');
     for (const scenario of result.scenarios) {
       const own = scenarioRows.filter((f) => f[1] === scenario.name);
-      // One median-balance row per year plus the summary statistics.
       expect(own.filter((f) => f[3] === 'median_balance')).toHaveLength(result.summary.config.horizon);
       expect(own.find((f) => f[3] === 'break_even_by_year_12')?.[4]).toBe(
         String(scenario.probability30),
@@ -180,8 +194,15 @@ describe('buildReproducibilityPayload', () => {
     expect(payload.scenarios).toHaveLength(3);
   });
 
-  it('documents the sampling assumptions and calculation definitions', () => {
-    expect(payload.engine.sampling).toHaveProperty('adoptionRate');
+  it('documents fixed structural assumptions, sampling assumptions, and sensitivity method accurately', () => {
+    expect(payload.engine.structuralAssumptions).toMatchObject({
+      savingsGrowthMultiplier: 1.022,
+      adoptionSaturationRate: 0.105,
+    });
+    expect(payload.engine.sensitivity.method).toMatch(/one-at-a-time/i);
+    expect(payload.engine.sensitivity.method).toMatch(/not variance-based/i);
+    expect(payload.engine.sensitivity.capPaths).toBe(1200);
+    expect(payload.engine.sensitivity.rejectionSamplingNote).toMatch(/rejection sampling/i);
     expect(payload.engine.sampling.adoptionRate).toMatchObject({
       distribution: 'truncated-normal',
       spread: 0.1,

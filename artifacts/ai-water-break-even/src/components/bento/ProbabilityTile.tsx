@@ -25,7 +25,7 @@ export function ProbabilityTile({ summary }: { summary: SimulationSummary | null
         note="First ensemble still computing."
         className="xl:col-span-4"
       >
-        <div className="h-[190px] animate-pulse bg-ink/[0.05]" />
+        <div className="h-[190px] animate-pulse bg-ink/[0.05] motion-reduce:animate-none" />
       </Tile>
     );
   }
@@ -53,7 +53,7 @@ export function ProbabilityTile({ summary }: { summary: SimulationSummary | null
             const probability = summary.probabilities[key];
             return (
               <div key={year} className="flex items-center gap-3">
-                <span className="w-10 text-[10px] font-semibold uppercase tracking-[0.1em] text-muted">
+                <span className="w-10 text-xs font-semibold text-muted tabular-nums">
                   Y{year}
                 </span>
                 <div className="h-[6px] flex-1 bg-ink/[0.07]">
@@ -62,7 +62,7 @@ export function ProbabilityTile({ summary }: { summary: SimulationSummary | null
                     style={{ width: `${Math.round(probability * 100)}%` }}
                   />
                 </div>
-                <span className="w-11 text-right text-[11px] font-medium text-ink tabular-nums">
+                <span className="w-12 text-right text-xs font-medium text-ink tabular-nums">
                   {formatPercent(probability)}
                 </span>
               </div>

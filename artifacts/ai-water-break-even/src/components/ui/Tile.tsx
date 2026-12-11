@@ -8,12 +8,12 @@ export interface TileProps extends HTMLAttributes<HTMLElement> {
   note?: string;
   /** Right-aligned slot in the tile header (selectors, legends). */
   actions?: ReactNode;
-  footer?: React.ReactNode;
+  footer?: ReactNode;
   dense?: boolean;
 }
 
 /**
- * One bento cell: hairline border, index + small-caps kicker, generous
+ * One bento cell: hairline border, index + section title, generous
  * interior. Sharp corners — the grid itself is the ornament.
  */
 export function Tile({
@@ -36,25 +36,25 @@ export function Tile({
       )}
       {...props}
     >
-      <header className="flex items-start justify-between gap-4 border-b border-line px-5 pt-4 pb-3">
-        <div className="min-w-0">
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 pt-4 pb-3 sm:px-5">
+        <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-2.5">
             {index && (
-              <span className="font-sans text-[10px] font-semibold tracking-[0.14em] text-muted">
+              <span className="font-sans text-xs font-semibold tracking-[0.08em] text-muted tabular-nums">
                 {index}
               </span>
             )}
-            <h2 className="font-sans text-[11px] font-semibold uppercase tracking-[0.14em] text-ink">
+            <h2 className="font-sans text-sm font-semibold tracking-tight text-ink">
               {title}
             </h2>
           </div>
-          {note && <p className="mt-1 text-[12px] leading-snug text-ink-soft">{note}</p>}
+          {note && <p className="mt-1 text-sm leading-snug text-ink-soft">{note}</p>}
         </div>
         {actions && <div className="shrink-0">{actions}</div>}
       </header>
-      <div className={cn('min-w-0 flex-1', dense ? 'p-3' : 'p-5')}>{children}</div>
+      <div className={cn('min-w-0 flex-1', dense ? 'p-3' : 'p-4 sm:p-5')}>{children}</div>
       {footer && (
-        <footer className="border-t border-line px-5 py-3 text-[11px] leading-relaxed text-muted">
+        <footer className="border-t border-line px-4 py-3 text-xs leading-relaxed text-muted sm:px-5">
           {footer}
         </footer>
       )}

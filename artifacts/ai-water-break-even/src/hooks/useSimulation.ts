@@ -1,7 +1,7 @@
 /**
  * React 19 hook that owns the simulation lifecycle: config state, a
  * debounced dispatch to the worker (so slider drags coalesce into one run
- * each), staged progress, and stale-result rejection.
+ * each), staged progress, and explicit stale-result tracking.
  *
  * Config state is always kept sanitized (within PARAMETER_LIMITS), so the
  * values displayed in the controls are exactly the values dispatched to the
@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { sanitizeConfig, SCENARIO_PRESETS, type ScenarioPreset } from '@/domain/model/simulation-engine';
 import {
   DEFAULT_CONFIG,
+  PARAMETER_KEYS,
   type ParameterKey,
   type RunControlKey,
   type ScenarioConfig,
@@ -45,10 +46,33 @@ export interface ComputingState {
   stage: SimulationProgress['stage'] | null;
 }
 
+interface CompletedRun {
+  result: SimulationResult;
+  metric: SensitivityMetric;
+}
+
+/** Exact structural comparison of two sanitized ScenarioConfig objects. */
+export function configsMatch(a: ScenarioConfig, b: ScenarioConfig): boolean {
+  for (const key of PARAMETER_KEYS) {
+    if (Math.abs(a[key] - b[key]) >= 1e-12) return false;
+  }
+  return a.horizon === b.horizon && a.simulations === b.simulations && a.seed === b.seed;
+}
+
+/** Determine whether a completed result matches the active UI configuration. */
+export function isResultStale(
+  completed: { config: ScenarioConfig; metric: SensitivityMetric } | null,
+  currentConfig: ScenarioConfig,
+  currentMetric: SensitivityMetric,
+): boolean {
+  if (!completed) return false;
+  return !configsMatch(completed.config, currentConfig) || completed.metric !== currentMetric;
+}
+
 export function useSimulation() {
   const [config, setConfigState] = useState<ScenarioConfig>(DEFAULT_CONFIG);
   const [sensitivityMetric, setSensitivityMetric] = useState<SensitivityMetric>('finalBalance');
-  const [result, setResult] = useState<SimulationResult | null>(null);
+  const [completed, setCompleted] = useState<CompletedRun | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [computing, setComputing] = useState<ComputingState>({
     isComputing: true,
@@ -94,7 +118,7 @@ export function useSimulation() {
         })
         .then((next) => {
           if (dispatchGeneration.current !== generation) return;
-          setResult(next);
+          setCompleted({ result: next, metric: sensitivityMetric });
           setError(null);
           setComputing({ isComputing: false, fraction: null, stage: null });
         })
@@ -137,7 +161,7 @@ export function useSimulation() {
   const newSeed = useCallback(() => {
     setConfig((current) => ({
       ...current,
-      seed: (Math.floor(Math.random() * 999_999_998) + 1),
+      seed: Math.floor(Math.random() * 999_999_998) + 1,
     }));
   }, []);
 
@@ -149,10 +173,24 @@ export function useSimulation() {
     return null;
   }, [config]);
 
+  const result = completed?.result ?? null;
+  const resultMetric = completed?.metric ?? null;
+  const isStale = useMemo(
+    () =>
+      isResultStale(
+        completed ? { config: completed.result.summary.config, metric: completed.metric } : null,
+        config,
+        sensitivityMetric,
+      ),
+    [completed, config, sensitivityMetric],
+  );
+
   return {
     config,
     setConfig,
     result,
+    resultMetric,
+    isStale,
     error,
     computing,
     sensitivityMetric,
