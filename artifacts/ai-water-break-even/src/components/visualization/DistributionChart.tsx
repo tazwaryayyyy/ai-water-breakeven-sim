@@ -33,7 +33,7 @@ function binBreakEvenYears(summary: SimulationSummary): Bin[] {
   bins.push({
     label: 'Never',
     count: summary.neverCount,
-    share: summary.neverProbability,
+    share: summary.neverCount / summary.config.simulations,
     never: true,
   });
   return bins;
@@ -91,7 +91,7 @@ export function DistributionChart({ summary }: { summary: SimulationSummary }) {
               tickLine={false}
               axisLine={false}
               tick={{ fill: TEXT, fontSize: 11 }}
-              width={36}
+              width={42}
               tickFormatter={(value: number) => formatInt(value)}
             />
             <Tooltip cursor={{ fill: 'rgba(63,56,44,0.05)' }} content={<HistogramTooltip />} />

@@ -1,136 +1,168 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { ScenarioOutcome, SensitivityResult } from '@/domain/model/types';
-import {
-  SensitivityTornado,
-  TornadoTooltip,
-  formatSensitivityValue,
-} from './SensitivityTornado';
+import type { KnockoutOutcome, PrccDriver, TornadoBar } from '@/domain/model/types';
+import { SensitivityTornado, TornadoTooltip } from './SensitivityTornado';
 import { ScenarioComparison } from './ScenarioComparison';
+import { ThresholdMapTile } from './ThresholdMapTile';
+import { DEFAULT_CONFIG } from '@/domain/model/parameters-catalog';
 
-const SAMPLE_RESULTS: SensitivityResult[] = [
+const SAMPLE_PRCC: PrccDriver[] = [
   {
-    key: 'savingsPotential',
-    label: 'Savings potential',
-    low: -1200,
-    high: 4800,
-    influence: 6000,
-    baseline: 1500,
-    lowValue: 1200,
-    highValue: 1800,
+    parameter: 'p_solar_food',
+    label: 'Solar-food deployment probability (p_solar_food)',
+    prcc: 0.72,
+    absPrcc: 0.72,
+    absCorrBreakeven: 0.88,
+    absCorrBreakevenGivenSolarFood: null,
+    status: 'PLACEHOLDER',
+    confidence: 'C',
+    dominanceWarning: false,
+    breakevenDominanceWarning: true,
+  },
+  {
+    parameter: 'L_solar_food',
+    label: 'Solar-food deployment lag (L_solar_food)',
+    prcc: -0.58,
+    absPrcc: 0.58,
+    absCorrBreakeven: 0.35,
+    absCorrBreakevenGivenSolarFood: 0.64,
+    status: 'assumption',
+    confidence: 'C',
+    dominanceWarning: false,
+    breakevenDominanceWarning: false,
   },
 ];
 
-const SAMPLE_OUTCOMES: ScenarioOutcome[] = [
+const SAMPLE_TORNADO: TornadoBar[] = [
   {
-    name: 'Baseline',
-    color: '#12766b',
-    description: 'Current slider assumptions, unchanged.',
-    medianBalance: [-100, 200, 500],
-    probability30: 0.6,
-    probability50: 0.8,
-    medianBreakEvenYear: 2,
-    finalMedianBalance: 500,
-    finalMedianBurden: 300,
+    parameter: 'illustrative_blue_water_displacement_share',
+    label: 'Land-displacement proxy share (φ)',
+    base: 100e9,
+    valLow: -40e9,
+    valHigh: 350e9,
+    swing: 390e9,
+    lowInput: 0,
+    highInput: 0.13,
   },
 ];
 
-describe('SensitivityTornado stale metric separation', () => {
-  it('formats a finalBalance result in M m³ even when selectedMetric changes to meanCappedYear', () => {
-    const html = renderToStaticMarkup(
+const SAMPLE_KNOCKOUTS: KnockoutOutcome[] = [
+  {
+    scenario: 'baseline',
+    label: 'Baseline',
+    description: 'Unmodified active priors.',
+    milestones: [
+      {
+        horizon: 50,
+        calendarYear: 2077,
+        probability: 0.323,
+        se: 0.01,
+        ciLow: 0.303,
+        ciHigh: 0.343,
+        count: 8075,
+      },
+    ],
+    pairedDiffs: {},
+    pNever: 0.677,
+    ciLowNever: 0.657,
+    ciHighNever: 0.697,
+    beYearMedian: 36,
+    nTP50: -12e9,
+  },
+];
+
+describe('SensitivityTornado modes and km³ formatting', () => {
+  it('renders PRCC mode and OAT tornado mode cleanly', () => {
+    const prccHtml = renderToStaticMarkup(
       createElement(SensitivityTornado, {
-        results: SAMPLE_RESULTS,
-        selectedMetric: 'meanCappedYear',
-        resultMetric: 'finalBalance',
+        prcc: SAMPLE_PRCC,
+        tornado: SAMPLE_TORNADO,
+        viewMode: 'prcc_nt',
         resultHorizon: 50,
-        selectedHorizon: 50,
-        onMetricChange: () => {},
+        onViewModeChange: () => {},
       }),
     );
+    expect(prccHtml).toContain('Partial Rank Correlation Coefficients (PRCC)');
+    expect(prccHtml).toContain('0.720');
 
-    // Dropdown selects the user's chosen selectedMetric
-    expect(html).toContain('<option value="meanCappedYear" selected="">Mean capped crossing year</option>');
-
-    // Accessible summary uses resultMetric (Final net balance in M m³), never Y-year formatting
-    expect(html).toContain('Final net balance');
-    expect(html).toContain('-1,200 M m³');
-    expect(html).toContain('4,800 M m³');
-    expect(html).not.toContain('Y-1200.0');
-    expect(html).not.toContain('Y4800.0');
-
-    // Concise reconciliation notice explains the mismatch
-    expect(html).toContain('Showing the previous completed results using');
-    expect(html).toContain('Mean capped crossing year will appear after recomputation.');
-  });
-
-  it('omits the reconciliation notice when selectedMetric and resultMetric match', () => {
-    const html = renderToStaticMarkup(
+    const oatHtml = renderToStaticMarkup(
       createElement(SensitivityTornado, {
-        results: SAMPLE_RESULTS,
-        selectedMetric: 'finalBalance',
-        resultMetric: 'finalBalance',
+        prcc: SAMPLE_PRCC,
+        tornado: SAMPLE_TORNADO,
+        viewMode: 'oat_tornado',
         resultHorizon: 50,
-        selectedHorizon: 50,
-        onMetricChange: () => {},
+        onViewModeChange: () => {},
       }),
     );
-    expect(html).not.toContain('sensitivity-metric-stale-note');
+    expect(oatHtml).toContain('-40.0 km³');
+    expect(oatHtml).toContain('350 km³');
+    expect(oatHtml).toContain('100 km³');
   });
 
-  it('formats TornadoTooltip with the completed resultMetric', () => {
+  it('formats TornadoTooltip values in km³', () => {
     const tooltipHtml = renderToStaticMarkup(
       createElement(TornadoTooltip, {
         active: true,
-        baseline: 1500,
-        metric: 'finalBalance',
         payload: [
           {
             dataKey: 'span',
             payload: {
-              label: 'Savings potential',
+              label: 'Land-displacement proxy share (φ)',
               offset: 0,
-              span: 6000,
-              low: -1200,
-              high: 4800,
-              baseline: 1500,
+              span: 390e9,
+              low: -40e9,
+              high: 350e9,
+              base: 100e9,
             },
           },
         ],
       }),
     );
-    expect(tooltipHtml).toContain('-1,200 M m³');
-    expect(tooltipHtml).toContain('4,800 M m³');
-    expect(tooltipHtml).toContain('1,500 M m³');
-    expect(formatSensitivityValue('meanCappedYear', 12.34)).toBe('Y12.3');
+    expect(tooltipHtml).toContain('-40.0 km³');
+    expect(tooltipHtml).toContain('350 km³');
+    expect(tooltipHtml).toContain('100 km³');
   });
 });
 
-describe('ScenarioComparison stale load protection', () => {
-  it('disables Load buttons and shows paused note when results are stale or recomputing', () => {
+describe('ScenarioComparison (knockouts) and ThresholdMapTile', () => {
+  it('renders paired CRN knockout summary rows', () => {
     const html = renderToStaticMarkup(
       createElement(ScenarioComparison, {
-        outcomes: SAMPLE_OUTCOMES,
-        horizon: 3,
-        onApply: () => {},
-        loadDisabled: true,
+        knockouts: SAMPLE_KNOCKOUTS,
+        horizon: 50,
       }),
     );
-    expect(html).toContain('scenario-load-paused-note');
-    expect(html).toContain('disabled=""');
-    expect(html).toContain('aria-label="Load Baseline assumptions"');
+    expect(html).toContain('Baseline');
+    expect(html).toContain('32.3%');
+    expect(html).toContain('-12.0 km³');
   });
 
-  it('enables Load buttons when results match the active configuration', () => {
+  it('surfaces contradictory threshold error cleanly', () => {
     const html = renderToStaticMarkup(
-      createElement(ScenarioComparison, {
-        outcomes: SAMPLE_OUTCOMES,
-        horizon: 3,
-        onApply: () => {},
-        loadDisabled: false,
+      createElement(ThresholdMapTile, {
+        thresholdConfig: {
+          ...DEFAULT_CONFIG.threshold,
+          xKey: 'p_desal',
+          conditional: 'desal',
+        },
+        maxHorizon: 50,
+        thresholdMap: {
+          xKey: 'p_desal',
+          yKey: 'g_global',
+          horizon: 30,
+          evalHorizon: 50,
+          grid: 9,
+          nPerCell: 1000,
+          conditional: 'desal',
+          xValues: [],
+          yValues: [],
+          cells: [],
+          error: 'Contradictory settings: cannot sweep p_desal with conditional=desal',
+        },
+        onChange: () => {},
       }),
     );
-    expect(html).not.toContain('scenario-load-paused-note');
-    expect(html).not.toContain('disabled=""');
+    expect(html).toContain('Contradictory settings');
   });
 });

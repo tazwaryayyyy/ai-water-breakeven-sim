@@ -27,12 +27,27 @@ describe('FastPRNG', () => {
     }
   });
 
-  it('keeps truncated-normal draws within bounds', () => {
-    const rng = new FastPRNG(99);
+  it('generates bounded unbiased-range integers via nextInt', () => {
+    const rng = new FastPRNG(123);
+    const counts = [0, 0, 0, 0, 0];
     for (let i = 0; i < 5000; i++) {
-      const value = rng.nextTruncatedNormal(0.05, 0.2, 0, 0.3);
-      expect(value).toBeGreaterThanOrEqual(0);
-      expect(value).toBeLessThanOrEqual(0.3);
+      const v = rng.nextInt(5);
+      expect(v).toBeGreaterThanOrEqual(0);
+      expect(v).toBeLessThan(5);
+      counts[v]++;
     }
+    for (const c of counts) {
+      expect(c).toBeGreaterThan(800);
+    }
+  });
+
+  it('derives independent child seeds from master seed + identifiers', () => {
+    const s1 = FastPRNG.deriveSeed(42, 0, 0);
+    const s2 = FastPRNG.deriveSeed(42, 0, 1);
+    const s3 = FastPRNG.deriveSeed(42, 1, 0);
+    expect(s1).not.toBe(s2);
+    expect(s1).not.toBe(s3);
+    expect(s2).not.toBe(s3);
+    expect(FastPRNG.deriveSeed(42, 0, 0)).toBe(s1);
   });
 });

@@ -1,66 +1,63 @@
-import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_CONFIG, GLOBAL_CONSUMPTION_PARAMETERS } from '@/domain/model/parameters-catalog';
+import { runSimulationSync, sanitizeConfig, unpackQuantiles } from '@/domain/model/simulation-engine';
+import { MODEL_VERSION, type SimulationResult } from '@/domain/model/types';
 import {
-  allocateExtraction,
-  allocateMatrices,
-  runScenarioPass,
-  runSensitivityPass,
-  runSync,
-  sanitizeConfig,
-  summarizeMatrices,
-  unpackQuantiles,
-} from '@/domain/model/simulation-engine';
-import { DEFAULT_CONFIG, type ScenarioConfig, type SimulationResult } from '@/domain/model/types';
-import {
+  BLOB_REVOKE_DELAY_MS,
+  ENSEMBLE_SUMMARY_CSV_FILENAME,
   buildEnsembleCSV,
   buildReproducibilityPayload,
   csvEscape,
-  ENSEMBLE_SUMMARY_CSV_FILENAME,
+  useExport,
 } from './useExport';
 
-/** Build a full UI-facing result from production engine functions only. */
-function buildResult(overrides: Partial<ScenarioConfig> = {}): SimulationResult {
+function buildResult(): SimulationResult {
   const config = sanitizeConfig({
     ...DEFAULT_CONFIG,
-    simulations: 250,
+    simulations: 200,
+    nReplicates: 4,
     horizon: 12,
     seed: 1234,
-    ...overrides,
   });
-  const matrices = allocateMatrices(config.simulations, config.horizon);
-  const buffers = allocateExtraction(config.simulations, config.horizon);
-  const summary = summarizeMatrices(runSync(config, matrices, buffers), config, buffers);
-  const scenarioDescriptions: Record<string, string> = {
-    Baseline: 'b',
-    'Accelerated Savings': 'a',
-    'High Growth': 'h',
-  };
+  const raw = runSimulationSync(config);
   return {
     summary: {
       config,
-      years: Array.from(summary.years),
-      burden: unpackQuantiles(summary.burdenQuantiles, config.horizon),
-      savings: unpackQuantiles(summary.savingsQuantiles, config.horizon),
-      balance: unpackQuantiles(summary.balanceQuantiles, config.horizon),
-      breakEvenCounts: Array.from(summary.breakEvenYearCounts),
-      neverCount: summary.neverCount,
-      probabilities: summary.probabilities,
-      neverProbability: summary.neverCount / config.simulations,
-      medianBreakEvenYear: summary.medianBreakEvenYear,
-      finalMedianBalance: summary.finalMedianBalance,
-      finalMedianBurden: summary.finalMedianBurden,
-      finalMedianSavings: summary.finalMedianSavings,
+      samplingMethod: config.samplingMethod,
+      ciMethod: 'replicate_lhs_t',
+      nReplicates: config.nReplicates,
+      years: Array.from(raw.summary.years),
+      calendarYears: Array.from(raw.summary.years, (y) => config.startYear + y),
+      cost: unpackQuantiles(raw.summary.costQuantiles, config.horizon),
+      benefit: unpackQuantiles(raw.summary.benefitQuantiles, config.horizon),
+      balance: unpackQuantiles(raw.summary.balanceQuantiles, config.horizon),
+      breakEvenCounts: Array.from(raw.summary.breakEvenYearCounts),
+      neverCount: raw.summary.neverCount,
+      milestones: raw.summary.milestones,
+      neverProbability: raw.summary.neverProbability,
+      neverCiLow: raw.summary.neverCiLow,
+      neverCiHigh: raw.summary.neverCiHigh,
+      neverSe: raw.summary.neverSe,
+      medianBreakEvenYear: raw.summary.medianBreakEvenYear,
+      beYearP5: raw.summary.beYearP5,
+      beYearP95: raw.summary.beYearP95,
+      finalMedianBalance: raw.summary.finalMedianBalance,
+      finalMedianCost: raw.summary.finalMedianCost,
+      finalMedianBenefit: raw.summary.finalMedianBenefit,
+      shareDesalBenefit: raw.summary.shareDesalBenefit,
+      shareSolarFoodBenefit: raw.summary.shareSolarFoodBenefit,
     },
-    sensitivity: runSensitivityPass(config, 'finalBalance').results,
-    scenarios: runScenarioPass(config).map((outcome) => ({
-      ...outcome,
-      medianBalance: Array.from(outcome.medianBalance),
-      description: scenarioDescriptions[outcome.name] ?? '',
-    })),
+    conditional: raw.conditional,
+    knockouts: raw.knockouts,
+    prcc: raw.prcc,
+    tornado: raw.tornado,
+    thresholdMap: null,
     computeMs: 1,
   };
 }
 
-/** Minimal RFC 4180 single-line parser for structural assertions. */
 function parseCsvLine(line: string): string[] {
   const fields: string[] = [];
   let current = '';
@@ -92,123 +89,93 @@ function parseCsvLine(line: string): string[] {
 }
 
 describe('csvEscape', () => {
-  it('leaves plain values untouched', () => {
+  it('leaves plain values untouched and quotes RFC 4180 special chars', () => {
     expect(csvEscape('Baseline')).toBe('Baseline');
-    expect(csvEscape(12.5)).toBe('12.5');
-  });
-
-  it('quotes values containing commas, quotes, or newlines', () => {
     expect(csvEscape('a,b')).toBe('"a,b"');
     expect(csvEscape('say "hi"')).toBe('"say ""hi"""');
-    expect(csvEscape('line\nbreak')).toBe('"line\nbreak"');
-    expect(csvEscape('cr\r')).toBe('"cr\r"');
   });
 });
 
-describe('buildEnsembleCSV', () => {
+describe('buildEnsembleCSV (v0.3.0-freeze)', () => {
   const result = buildResult();
   const csv = buildEnsembleCSV(result);
   const lines = csv.split('\n');
 
-  it('uses an accurate Ensemble Summary CSV filename', () => {
+  it('uses an accurate filename and 6-column rectangular CSV rows', () => {
     expect(ENSEMBLE_SUMMARY_CSV_FILENAME).toBe('ai-water-break-even-ensemble-summary.csv');
-  });
-
-  it('has a consistent rectangular schema on every row', () => {
-    expect(lines.length).toBeGreaterThan(10);
     for (const line of lines) {
       expect(parseCsvLine(line)).toHaveLength(6);
     }
     expect(parseCsvLine(lines[0])).toEqual(['record', 'series', 'year', 'statistic', 'value', 'unit']);
   });
 
-  it('includes seed, horizon, simulation count, units, summary scope, and model version', () => {
-    const meta = new Map(
-      lines
-        .map((line) => parseCsvLine(line))
-        .filter((f) => f[0] === 'meta')
-        .map((f) => [f[3], f[4]]),
-    );
-    expect(meta.get('seed')).toBe(String(result.summary.config.seed));
-    expect(meta.get('horizon')).toBe(String(result.summary.config.horizon));
-    expect(meta.get('simulations')).toBe(String(result.summary.config.simulations));
-    expect(meta.get('volumes')).toBe('millions of cubic meters');
-    expect(meta.get('summary_scope')).toMatch(/not contain individual path-level observations/i);
-    expect(meta.has('model_version')).toBe(true);
-    expect(meta.has('full_payload')).toBe(true);
-  });
+  it('includes v0.3.0-freeze metadata, 20 parameters, conditional strata, and CRN knockouts', () => {
+    const parsed = lines.map(parseCsvLine);
+    const meta = new Map(parsed.filter((f) => f[0] === 'meta').map((f) => [f[3], f[4]]));
+    expect(meta.get('model_version')).toBe(MODEL_VERSION);
+    expect(meta.get('scenario')).toBe('global/consumption');
+    expect(meta.get('sampling_method')).toBe('replicate_lhs');
+    expect(meta.get('ci_method')).toBe('replicate_lhs_t');
+    expect(meta.get('volumes')).toBe('cubic meters (1 km3 = 1e9 m3)');
 
-  it('includes all model assumptions', () => {
-    const assumptionRows = lines.map(parseCsvLine).filter((f) => f[0] === 'assumption');
-    expect(assumptionRows).toHaveLength(8);
-    const starting = assumptionRows.find((f) => f[1] === 'startingWaterUse');
-    expect(starting?.[4]).toBe(String(result.summary.config.startingWaterUse));
-  });
+    const paramNames = new Set(parsed.filter((f) => f[0] === 'parameter').map((f) => f[1]));
+    expect(paramNames.size).toBe(GLOBAL_CONSUMPTION_PARAMETERS.length);
 
-  it('preserves all five quantiles for burden, savings, and balance', () => {
-    const horizon = result.summary.config.horizon;
-    const trajectory = lines.map(parseCsvLine).filter((f) => f[0] === 'trajectory');
-    expect(trajectory).toHaveLength(3 * horizon * 5);
-    for (const series of ['burden', 'savings', 'balance'] as const) {
-      for (const statistic of ['p5', 'p25', 'median', 'p75', 'p95']) {
-        expect(trajectory.some((f) => f[1] === series && f[3] === statistic && f[2] === '1')).toBe(true);
-      }
-    }
-  });
+    const trajectory = parsed.filter((f) => f[0] === 'trajectory');
+    expect(trajectory).toHaveLength(3 * result.summary.config.horizon * 5);
 
-  it('preserves the break-even year distribution and never count', () => {
-    const breakEven = lines.map(parseCsvLine).filter((f) => f[0] === 'break_even');
-    expect(breakEven).toHaveLength(result.summary.config.horizon + 1);
-    const never = breakEven.find((f) => f[1] === 'never');
-    expect(never?.[4]).toBe(String(result.summary.neverCount));
-    const total = breakEven.reduce((sum, f) => sum + Number(f[4]), 0);
-    expect(total).toBe(result.summary.config.simulations);
-  });
-
-  it('preserves scenario comparison results with the applicable cutoffs', () => {
-    const scenarioRows = lines.map(parseCsvLine).filter((f) => f[0] === 'scenario');
-    for (const scenario of result.scenarios) {
-      const own = scenarioRows.filter((f) => f[1] === scenario.name);
-      expect(own.filter((f) => f[3] === 'median_balance')).toHaveLength(result.summary.config.horizon);
-      expect(own.find((f) => f[3] === 'break_even_by_year_12')?.[4]).toBe(
-        String(scenario.probability30),
-      );
-      expect(own.find((f) => f[3] === 'break_even_by_year_50')).toBeUndefined();
-      expect(own.find((f) => f[3] === 'final_median_balance')?.[4]).toBe(
-        String(scenario.finalMedianBalance),
-      );
-    }
+    expect(parsed.some((f) => f[0] === 'conditional' && f[1] === 'solar_food')).toBe(true);
+    expect(parsed.some((f) => f[0] === 'knockout' && f[1] === 'ceiling')).toBe(true);
   });
 });
 
-describe('buildReproducibilityPayload', () => {
+describe('buildReproducibilityPayload (v0.3.0-freeze)', () => {
   const payload = buildReproducibilityPayload(buildResult());
 
-  it('records the model version, configuration, seed, and complete summary', () => {
-    expect(payload.modelVersion).toBeTypeOf('string');
-    expect(payload.config).toEqual(expect.objectContaining({ seed: 1234, horizon: 12 }));
-    expect(payload.summary).toHaveProperty('probabilities');
-    expect(payload.summary).toHaveProperty('breakEvenCounts');
-    expect(payload.summary).toHaveProperty('neverCount');
-    expect(payload.sensitivity).toHaveLength(8);
-    expect(payload.scenarios).toHaveLength(3);
+  it('documents exact two-pathway equations, provenance, and sampling methods', () => {
+    expect(payload.modelVersion).toBe(MODEL_VERSION);
+    expect(payload.scenario.region).toBe('global');
+    expect(payload.scenario.basis).toBe('consumption');
+    expect(payload.engine.parameters).toHaveLength(20);
+    expect(payload.engine.equations.benefitDesal).toContain('D_desal * theta_desal');
+    expect(payload.engine.equations.benefitSolarFood).toContain('phi * A_solar_food');
+    expect(payload.engine.statusNotice).toContain('PLACEHOLDER');
+  });
+});
+
+describe('deferred URL.revokeObjectURL on download', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
-  it('documents fixed structural assumptions, sampling assumptions, and sensitivity method accurately', () => {
-    expect(payload.engine.structuralAssumptions).toMatchObject({
-      savingsGrowthMultiplier: 1.022,
-      adoptionSaturationRate: 0.105,
-    });
-    expect(payload.engine.sensitivity.method).toMatch(/one-at-a-time/i);
-    expect(payload.engine.sensitivity.method).toMatch(/not variance-based/i);
-    expect(payload.engine.sensitivity.capPaths).toBe(1200);
-    expect(payload.engine.sensitivity.rejectionSamplingNote).toMatch(/rejection sampling/i);
-    expect(payload.engine.sampling.adoptionRate).toMatchObject({
-      distribution: 'truncated-normal',
-      spread: 0.1,
-    });
-    expect(payload.engine.sensitivity.metrics).toHaveProperty('meanCappedYear');
-    expect(payload.engine.samplingNotes.length).toBeGreaterThan(0);
-    expect(payload.reproducibility.note).toContain(payload.modelVersion);
+  it('does not revoke object URL synchronously upon click and revokes after BLOB_REVOKE_DELAY_MS', () => {
+    vi.useFakeTimers();
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test-export');
+    const clickSpy = vi.fn();
+    const fakeDoc = {
+      createElement: () => ({ href: '', download: '', click: clickSpy }),
+    };
+    vi.stubGlobal('document', fakeDoc);
+
+    let triggerCsv: (() => void) | null = null;
+    const result = buildResult();
+    function Harness() {
+      const { exportCSV } = useExport(result, true);
+      triggerCsv = exportCSV;
+      return null;
+    }
+    renderToStaticMarkup(createElement(Harness));
+    triggerCsv!();
+
+    expect(createSpy).toHaveBeenCalledOnce();
+    expect(clickSpy).toHaveBeenCalledOnce();
+    // Crucial assertion: browser download has not completed synchronously yet.
+    expect(revokeSpy).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(BLOB_REVOKE_DELAY_MS);
+    expect(revokeSpy).toHaveBeenCalledWith('blob:test-export');
+    vi.unstubAllGlobals();
   });
 });

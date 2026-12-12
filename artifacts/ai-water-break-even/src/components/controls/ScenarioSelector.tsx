@@ -1,24 +1,28 @@
 import { Dices, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import type { ScenarioPreset } from '@/domain/model/simulation-engine';
+import type { SamplingMethod } from '@/domain/model/types';
 
 interface ScenarioSelectorProps {
   presets: ScenarioPreset[];
   activePreset: ScenarioPreset | null;
+  samplingMethod: SamplingMethod;
   onSelect: (preset: ScenarioPreset) => void;
+  onSamplingMethodChange: (method: SamplingMethod) => void;
   onReset: () => void;
   onNewSeed: () => void;
 }
 
 /**
- * One-click preset scenarios. Selecting a preset writes its eight parameter
- * values into the controls (run controls — horizon, paths, seed — stay as
- * the user set them) and the debounced worker dispatch picks up the change.
+ * One-click scenario presets plus sampling-design toggle (`replicate_lhs` vs `iid_mc`),
+ * reset, and new-seed actions.
  */
 export function ScenarioSelector({
   presets,
   activePreset,
+  samplingMethod,
   onSelect,
+  onSamplingMethodChange,
   onReset,
   onNewSeed,
 }: ScenarioSelectorProps) {
@@ -55,11 +59,43 @@ export function ScenarioSelector({
           );
         })}
       </div>
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
         <span className="text-xs text-muted">
-          {activePreset ? `Loaded: ${activePreset.name}` : 'Custom assumptions'}
+          {activePreset ? `Loaded: ${activePreset.name}` : 'Custom parameter bounds'}
         </span>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Sampling design"
+            className="inline-flex border border-line bg-paper p-0.5 text-xs"
+          >
+            <button
+              type="button"
+              onClick={() => onSamplingMethodChange('replicate_lhs')}
+              aria-pressed={samplingMethod === 'replicate_lhs'}
+              className={
+                'cursor-pointer px-2.5 py-1 font-medium transition-colors ' +
+                (samplingMethod === 'replicate_lhs'
+                  ? 'bg-surface text-teal shadow-xs'
+                  : 'text-muted hover:text-ink')
+              }
+            >
+              Replicate LHS + t-CI
+            </button>
+            <button
+              type="button"
+              onClick={() => onSamplingMethodChange('iid_mc')}
+              aria-pressed={samplingMethod === 'iid_mc'}
+              className={
+                'cursor-pointer px-2.5 py-1 font-medium transition-colors ' +
+                (samplingMethod === 'iid_mc'
+                  ? 'bg-surface text-teal shadow-xs'
+                  : 'text-muted hover:text-ink')
+              }
+            >
+              i.i.d. MC + Wilson
+            </button>
+          </div>
           <Button size="sm" variant="ghost" onClick={onReset}>
             <RotateCcw size={14} aria-hidden="true" /> Reset
           </Button>

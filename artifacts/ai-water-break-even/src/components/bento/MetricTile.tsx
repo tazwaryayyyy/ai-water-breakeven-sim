@@ -1,23 +1,22 @@
+import { AlertTriangle } from 'lucide-react';
 import { Tile } from '@/components/ui/Tile';
 import {
   buildNarrative,
   formatInt,
+  formatKm3,
   formatPercent,
-  formatWater,
-  physicalEquivalents,
-  formatPools,
-  formatLakeShare,
-  formatCityYears,
+  formatPercentCI,
+  formatSignedKm3,
 } from '@/lib/format';
-import {
-  type SimulationResult,
-  type SensitivityResult,
-  type SimulationSummary,
+import type {
+  ConditionalStratumResult,
+  MilestoneProbability,
+  SimulationResult,
+  SimulationSummary,
 } from '@/domain/model/types';
 
 interface MetricTileProps {
   result: SimulationResult | null;
-  sensitivity: SensitivityResult[];
   isStale?: boolean;
 }
 
@@ -28,77 +27,105 @@ export interface ExecutiveKpi {
   accent?: boolean;
 }
 
+function findMilestone(
+  milestones: MilestoneProbability[],
+  targetHorizon: number,
+): MilestoneProbability | undefined {
+  return milestones.find((m) => m.horizon === targetHorizon) ?? milestones[milestones.length - 1];
+}
+
 /**
- * Derive three statistically distinct executive KPIs across all supported
- * horizons (10–80 years), avoiding duplicate cumulative probabilities at
- * horizons <= 30 years.
+ * Derive three distinct executive KPIs across all supported horizons (10–80 yr),
+ * surfacing exact Student-t / Wilson 95% CIs and solar-food conditional odds.
  */
 export function buildExecutiveKpis(
   summary: SimulationSummary,
+  conditional: ConditionalStratumResult[],
 ): [ExecutiveKpi, ExecutiveKpi, ExecutiveKpi] {
   const horizon = summary.config.horizon;
-  const crossingValue =
-    summary.medianBreakEvenYear !== null ? `Y${summary.medianBreakEvenYear}` : '—';
-  const crossingKpi: ExecutiveKpi = {
-    value: crossingValue,
-    label: 'Median crossing year',
-    detail: 'Median across paths that reach a sustained crossing.',
-  };
+  const ciLabel = summary.ciMethod === 'replicate_lhs_t' ? 't 95% CI' : 'Wilson 95% CI';
+  const sf = conditional.find((c) => c.pathway === 'solar_food');
 
-  if (horizon <= 30) {
-    return [
-      {
-        accent: true,
-        value: formatPercent(1 - summary.neverProbability),
-        label: `Reach break-even by year ${horizon}`,
-        detail: `Share of paths with a sustained crossing at or before year ${horizon}.`,
-      },
-      {
-        value: formatPercent(summary.neverProbability),
-        label: `Never reach break-even (${horizon} yr)`,
-        detail: `Share of paths remaining below zero at year ${horizon}.`,
-      },
-      crossingKpi,
-    ];
-  }
+  const mLast = summary.milestones[summary.milestones.length - 1];
+  const m30 = findMilestone(summary.milestones, 30);
 
   if (horizon < 50) {
-    return [
-      {
-        accent: true,
-        value: formatPercent(summary.probabilities.y30),
-        label: 'Reach break-even by year 30',
-        detail: 'Share of paths whose sustained crossing lands at or before year 30.',
-      },
-      {
-        value: formatPercent(summary.neverProbability),
-        label: `Never reach break-even (${horizon} yr)`,
-        detail: `Reach break-even by year ${horizon}: ${formatPercent(1 - summary.neverProbability)}.`,
-      },
-      crossingKpi,
-    ];
+    const kpi1: ExecutiveKpi = mLast
+      ? {
+          accent: true,
+          value: formatPercent(mLast.probability, 1),
+          label: `Break-even by year ${mLast.horizon} (${mLast.calendarYear})`,
+          detail: `${ciLabel}: ${formatPercentCI(mLast.ciLow, mLast.ciHigh, 1)} across all paths (includes exploratory priors).`,
+        }
+      : {
+          accent: true,
+          value: formatPercent(1 - summary.neverProbability, 1),
+          label: `Break-even within ${horizon} yr`,
+          detail: `${ciLabel} across simulated paths.`,
+        };
+
+    const sfLast = sf ? findMilestone(sf.milestones, mLast?.horizon ?? horizon) : undefined;
+    const kpi2: ExecutiveKpi =
+      sf && sfLast && Number.isFinite(sfLast.probability)
+        ? {
+            value: formatPercent(sfLast.probability, 1),
+            label: `Conditional on solar food (Yr ${sfLast.horizon})`,
+            detail: `${ciLabel}: ${formatPercentCI(sfLast.ciLow, sfLast.ciHigh, 1)} · deployed in ${formatPercent(sf.pDeploy, 1)} of runs.`,
+          }
+        : {
+            value: formatPercent(summary.neverProbability, 1),
+            label: `Never breaks even (${horizon} yr)`,
+            detail: `${ciLabel}: ${formatPercentCI(summary.neverCiLow, summary.neverCiHigh, 1)}.`,
+          };
+
+    const kpi3: ExecutiveKpi = {
+      value: summary.medianBreakEvenYear !== null ? `Y${summary.medianBreakEvenYear}` : '—',
+      label: 'Conditional median crossing year',
+      detail:
+        summary.beYearP5 !== null && summary.beYearP95 !== null
+          ? `p5–p95 among crossing paths: Y${summary.beYearP5}–Y${summary.beYearP95}.`
+          : 'No paths reached sustained break-even within the horizon.',
+    };
+
+    return [kpi1, kpi2, kpi3];
   }
+
+  const m50 = findMilestone(summary.milestones, 50) ?? mLast;
+  const sf50 = sf ? findMilestone(sf.milestones, 50) : undefined;
 
   return [
     {
       accent: true,
-      value: formatPercent(summary.probabilities.y30),
-      label: 'Reach break-even by year 30',
-      detail: 'Share of paths whose sustained crossing lands at or before year 30.',
+      value: m50 ? formatPercent(m50.probability, 1) : '—',
+      label: `Overall break-even by year ${m50?.horizon ?? 50} (${m50?.calendarYear ?? summary.config.startYear + 50})`,
+      detail: m50
+        ? `${ciLabel}: ${formatPercentCI(m50.ciLow, m50.ciHigh, 1)}${m30 && m30.horizon !== m50.horizon ? ` · Yr ${m30.horizon}: ${formatPercent(m30.probability, 1)}` : ''}.`
+        : 'Joint probability across all runs.',
     },
     {
-      value: formatPercent(summary.probabilities.y50),
-      label: 'Reach break-even by year 50',
-      detail: `Never crosses within ${horizon} yr: ${formatPercent(summary.neverProbability)}.`,
+      value:
+        sf50 && Number.isFinite(sf50.probability) ? formatPercent(sf50.probability, 1) : '—',
+      label: `Conditional on solar food (Yr ${sf50?.horizon ?? 50})`,
+      detail:
+        sf && sf50 && Number.isFinite(sf50.probability)
+          ? `${ciLabel}: ${formatPercentCI(sf50.ciLow, sf50.ciHigh, 1)} · ${formatPercent(sf.pDeploy, 1)} deploy${sf.nEmptyReplicates > 0 ? ` · ${sf.nEmptyReplicates} empty reps` : ''}.`
+          : 'Computed across paths with s_solar_food = 1.',
     },
-    crossingKpi,
+    {
+      value: summary.medianBreakEvenYear !== null ? `Y${summary.medianBreakEvenYear}` : '—',
+      label: 'Median crossing year (crossing runs)',
+      detail:
+        summary.beYearP5 !== null && summary.beYearP95 !== null
+          ? `p5–p95: Y${summary.beYearP5}–Y${summary.beYearP95} · Yr-${horizon} never: ${formatPercent(summary.neverProbability, 1)}.`
+          : `Yr-${horizon} never-cross share: ${formatPercent(summary.neverProbability, 1)}.`,
+    },
   ];
 }
 
 function Kpi({ value, label, detail, accent = false }: ExecutiveKpi) {
   return (
     <div className={accent ? 'border-t-2 border-teal pt-3' : 'border-t border-line pt-3'}>
-      <div className="font-display text-[36px] leading-[1.05] tracking-tight text-ink tabular-nums sm:text-[44px] xl:text-[52px]">
+      <div className="font-display text-[36px] leading-[1.05] tracking-tight text-ink tabular-nums sm:text-[42px] xl:text-[48px]">
         {value}
       </div>
       <div className="mt-2 text-xs font-semibold text-ink-soft">{label}</div>
@@ -108,16 +135,16 @@ function Kpi({ value, label, detail, accent = false }: ExecutiveKpi) {
 }
 
 /**
- * Executive hero: sustained break-even probabilities, median crossing,
- * and the physical, human-scale reading of the median position.
+ * Executive hero: sustained break-even probabilities (with exact Student-t CIs),
+ * conditional solar-food deployment rate, terminal km³ flows, and pathway shares.
  */
-export function MetricTile({ result, sensitivity, isStale = false }: MetricTileProps) {
+export function MetricTile({ result, isStale = false }: MetricTileProps) {
   if (!result) {
     return (
       <Tile
         index="01"
-        title="Executive summary"
-        note="Waiting for the first ensemble to arrive from the worker."
+        title="Executive summary · v0.3.0-freeze (global / consumption)"
+        note="Waiting for the first Monte Carlo ensemble from the worker."
         className="xl:col-span-8"
       >
         <div className="grid gap-6 md:grid-cols-3">
@@ -132,26 +159,16 @@ export function MetricTile({ result, sensitivity, isStale = false }: MetricTileP
     );
   }
 
-  const { summary } = result;
+  const { summary, conditional, prcc } = result;
   const horizon = summary.config.horizon;
-  const evalYear = Math.min(30, horizon);
-  const balanceAtEval = summary.balance.median[evalYear - 1] ?? 0;
-  const equivalents = physicalEquivalents(balanceAtEval);
-  const dominant = sensitivity[0]?.label ?? null;
-  const kpis = buildExecutiveKpis(summary);
-  const narrative = buildNarrative(
-    summary.neverProbability,
-    summary.medianBreakEvenYear,
-    summary.finalMedianBalance,
-    dominant,
-    horizon,
-  );
+  const kpis = buildExecutiveKpis(summary, conditional);
+  const narrative = buildNarrative(summary, prcc, conditional);
 
   return (
     <Tile
       index="01"
-      title="Executive summary"
-      note="A path breaks even at year T only if its net balance stays ≥ 0 from T to the horizon."
+      title="Executive summary · v0.3.0-freeze (global / consumption)"
+      note="Sustained break-even at t* requires cumulative net balance N(τ) ≥ 0 for every τ ∈ [t*, T]."
       className="xl:col-span-8"
       actions={
         isStale ? (
@@ -162,8 +179,12 @@ export function MetricTile({ result, sensitivity, isStale = false }: MetricTileP
       }
       footer={
         <span className="tabular-nums">
-          {formatInt(summary.config.simulations)} paths · {horizon}-year horizon · seed{' '}
-          {formatInt(summary.config.seed)} · computed in {Math.round(result.computeMs)} ms
+          {formatInt(summary.config.simulations)} paths ·{' '}
+          {summary.samplingMethod === 'replicate_lhs'
+            ? `${summary.nReplicates} LHS replicates (df=${(summary.nReplicates ?? 2) - 1} t-CI)`
+            : 'i.i.d. MC (Wilson CI)'}{' '}
+          · {horizon}-year horizon ({summary.config.startYear + 1}–{summary.config.startYear + horizon}) ·
+          seed {formatInt(summary.config.seed)} · computed in {Math.round(result.computeMs)} ms
         </span>
       }
     >
@@ -173,19 +194,43 @@ export function MetricTile({ result, sensitivity, isStale = false }: MetricTileP
         ))}
       </div>
 
-      <div className="mt-6 border-t border-dashed border-line pt-4">
-        <p className="text-xs font-semibold text-muted">
-          Physical equivalents · median net position at year {evalYear}
-        </p>
-        <p className="mt-2 font-display text-base leading-relaxed text-ink">
-          {formatWater(balanceAtEval)} M m³ {equivalents.negative ? 'deficit' : 'surplus'} —{' '}
-          {formatPools(Math.abs(equivalents.pools))} · {formatLakeShare(equivalents.lakeMeadShare)} ·{' '}
-          {formatCityYears(Math.abs(equivalents.cityYears))}
-        </p>
-        <p className="mt-1.5 text-xs leading-relaxed text-muted">
-          Comparators: nominal 50×25×2 m pool (~2,500 m³); USBR Lake Mead storage at 1,221.4 ft
-          elevation (28,945,000 acre-ft ≈ 35,703 M m³, below the 1,229 ft high-water line);
-          illustrative fixed 50 M m³/yr city benchmark (≈ 274 L/person/day for 500,000 residents).
+      <div className="mt-6 grid gap-4 border-t border-dashed border-line pt-4 sm:grid-cols-3">
+        <div>
+          <p className="text-xs font-semibold text-muted">Terminal cumulative N(T) median</p>
+          <p className="mt-1 font-display text-lg text-ink tabular-nums">
+            {formatSignedKm3(summary.finalMedianBalance)}
+          </p>
+          <p className="mt-0.5 text-xs text-muted tabular-nums">
+            1 km³ = 1 billion m³ · p5–p95:{' '}
+            {formatKm3(summary.balance.p5[horizon - 1] ?? 0)} to{' '}
+            {formatKm3(summary.balance.p95[horizon - 1] ?? 0)}
+          </p>
+        </div>
+        <div>
+          <p className="text-xs font-semibold text-muted">Year-{horizon} annual flow medians</p>
+          <p className="mt-1 font-display text-lg text-ink tabular-nums">
+            {formatKm3(summary.finalMedianBenefit)}/yr vs {formatKm3(summary.finalMedianCost)}/yr
+          </p>
+          <p className="mt-0.5 text-xs text-muted">Attributed benefit vs AI compute consumption</p>
+        </div>
+        <div>
+          <p className="text-xs font-semibold text-muted">Total attributed benefit share</p>
+          <p className="mt-1 font-display text-lg text-ink tabular-nums">
+            {formatPercent(summary.shareSolarFoodBenefit, 1)} solar food ·{' '}
+            {formatPercent(summary.shareDesalBenefit, 1)} desal
+          </p>
+          <p className="mt-0.5 text-xs text-muted">Mean cumulative pathway split across runs</p>
+        </div>
+      </div>
+
+      <div className="mt-4 flex items-start gap-2.5 border border-rust/35 bg-rust/[0.04] px-3 py-2.5 text-xs leading-relaxed text-ink-soft">
+        <AlertTriangle size={15} className="mt-0.5 shrink-0 text-rust" aria-hidden="true" />
+        <p>
+          <strong className="font-semibold text-ink">Exploratory placeholder caveat:</strong>{' '}
+          Deployment probabilities (p_*), AI attribution shares (α_*), rebound fractions (ρ_*), and
+          desalination gains (θ_*) carry <span className="font-semibold text-rust">PLACEHOLDER</span>{' '}
+          status. Treat conditional deployment trajectories, knockouts, and threshold surfaces as
+          structural findings rather than unconditional real-world forecasts.
         </p>
       </div>
 

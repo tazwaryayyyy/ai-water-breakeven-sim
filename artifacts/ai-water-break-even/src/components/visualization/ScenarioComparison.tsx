@@ -1,190 +1,110 @@
-import { useMemo } from 'react';
-import {
-  CartesianGrid,
-  Line,
-  LineChart,
-  ReferenceLine,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import { Button } from '@/components/ui/Button';
 import { Tile } from '@/components/ui/Tile';
-import { formatPercent, formatWater } from '@/lib/format';
-import type { ScenarioOutcome } from '@/domain/model/types';
-
-const GRID = 'rgba(63,56,44,0.10)';
-const TEXT = '#645c50';
+import {
+  formatKm3,
+  formatPercent,
+  formatPercentCI,
+  formatSignedPercentPoints,
+} from '@/lib/format';
+import type { KnockoutOutcome } from '@/domain/model/types';
 
 interface ScenarioComparisonProps {
-  outcomes: ScenarioOutcome[];
+  knockouts: KnockoutOutcome[];
   horizon: number;
-  onApply: (scenarioName: string) => void;
-  /** Disable scenario loading while displayed outcomes are stale or recomputing. */
-  loadDisabled?: boolean;
-}
-
-function ScenarioTooltip({
-  active,
-  payload,
-  label,
-}: {
-  active?: boolean;
-  payload?: Array<{ dataKey?: string | number; value?: number; color?: string; payload?: Record<string, number> }>;
-  label?: number | string;
-}) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="min-w-[200px] border border-line bg-surface px-3 py-2.5 text-xs shadow-sm">
-      <div className="mb-2 font-semibold text-ink">Year {label}</div>
-      {payload.map((entry) => (
-        <div key={String(entry.dataKey)} className="flex items-center justify-between gap-5">
-          <span className="flex items-center gap-2 text-ink-soft">
-            <i className="inline-block h-[2px] w-4" style={{ backgroundColor: entry.color }} />
-            {String(entry.dataKey)}
-          </span>
-          <span className="font-medium text-ink tabular-nums">
-            {formatWater(entry.value ?? 0)} M m³
-          </span>
-        </div>
-      ))}
-    </div>
-  );
 }
 
 /**
- * Baseline vs Accelerated Savings vs High Growth: median net-balance
- * trajectories with per-scenario break-even stats. Rows include Load buttons
- * that apply the scenario's assumptions into the controls when results match
- * the active configuration.
+ * Paired Common-Random-Numbers (CRN) structural knockout experiments.
+ * Quantifies how deployment uncertainty, attribution α, rebound ρ, lag/ramp,
+ * AI demand growth, or individual pathways shift sustained break-even odds.
  */
-export function ScenarioComparison({
-  outcomes,
-  horizon,
-  onApply,
-  loadDisabled = false,
-}: ScenarioComparisonProps) {
-  // The engine clamps probability cutoffs to the horizon; label the actual
-  // applicable cutoff so a short horizon is never presented as a Y30 result.
-  const cutoff = Math.min(30, horizon);
-  const data = useMemo(() => {
-    if (!outcomes.length) return [];
-    return Array.from({ length: horizon }, (_, index) => {
-      const point: Record<string, number> = { year: index + 1 };
-      for (const outcome of outcomes) {
-        point[outcome.name] = outcome.medianBalance[index] ?? 0;
-      }
-      return point;
-    });
-  }, [outcomes, horizon]);
+export function ScenarioComparison({ knockouts, horizon }: ScenarioComparisonProps) {
+  const evalMilestone = horizon >= 50 ? 50 : horizon >= 30 ? 30 : horizon >= 20 ? 20 : 10;
 
   return (
     <Tile
       index="06"
-      title="Scenario comparison"
-      note="Same engine, three futures. Load any row into the assumptions above."
-      className="xl:col-span-5"
-      footer="Scenario passes run at a capped path count (up to 2,500) for responsiveness; the main ensemble stays at full size."
+      title="Paired CRN structural knockouts"
+      note={`Reuses the exact workspace draws per path; Δ = baseline − knockout at year ${evalMilestone}.`}
+      className="xl:col-span-6"
+      footer="Paired differences report replicate-LHS Student-t 95% intervals (or Wilson/paired normal SE for i.i.d. MC) across the identical Monte Carlo ensemble."
     >
-      {loadDisabled && (
-        <p
-          role="status"
-          data-testid="scenario-load-paused-note"
-          className="mb-3 border border-teal/40 bg-teal/[0.07] px-3 py-2 text-xs leading-relaxed text-ink"
-        >
-          Scenario loading is paused while results recompute for updated settings.
-        </p>
-      )}
-      {outcomes.length > 0 && (
-        <p className="sr-only">
-          Scenario comparison over {horizon} years.{' '}
-          {outcomes
-            .map(
-              (o) =>
-                `${o.name}: ${formatPercent(o.probability30)} break-even by year ${cutoff}, final median balance ${formatWater(o.finalMedianBalance)} M m³.`,
-            )
-            .join(' ')}
-        </p>
-      )}
-      <div className="h-[210px] w-full" aria-hidden="true">
-        <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 4 }}>
-            <CartesianGrid stroke={GRID} vertical={false} />
-            <XAxis
-              dataKey="year"
-              tickLine={false}
-              axisLine={false}
-              tick={{ fill: TEXT, fontSize: 11 }}
-              tickFormatter={(year: number) => `Y${year}`}
-              minTickGap={20}
-            />
-            <YAxis
-              tickLine={false}
-              axisLine={false}
-              tick={{ fill: TEXT, fontSize: 11 }}
-              width={56}
-              tickFormatter={(value: number) => formatWater(value)}
-            />
-            <Tooltip content={<ScenarioTooltip />} cursor={{ stroke: 'rgba(63,56,44,0.25)' }} />
-            <ReferenceLine y={0} stroke="rgba(63,56,44,0.65)" strokeDasharray="4 4" />
-            {outcomes.map((outcome) => (
-              <Line
-                key={outcome.name}
-                isAnimationActive={false}
-                type="monotone"
-                dataKey={outcome.name}
-                stroke={outcome.color}
-                strokeWidth={2}
-                dot={false}
-              />
-            ))}
-          </LineChart>
-        </ResponsiveContainer>
-      </div>
+      {knockouts.length === 0 ? (
+        <div className="h-[300px] animate-pulse bg-ink/[0.05] motion-reduce:animate-none" />
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-line text-[11px] font-semibold uppercase tracking-wide text-muted">
+                <th className="py-2 pr-3">Scenario</th>
+                <th className="py-2 px-2 text-right tabular-nums">P(BE ≤ Y{evalMilestone})</th>
+                <th className="py-2 px-2 text-right tabular-nums">Δ vs base (pp)</th>
+                <th className="py-2 px-2 text-right tabular-nums">Med Y*</th>
+                <th className="py-2 pl-2 text-right tabular-nums">Med N(T)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line/70">
+              {knockouts.map((ko) => {
+                const m =
+                  ko.milestones.find((ms) => ms.horizon === evalMilestone) ??
+                  ko.milestones[ko.milestones.length - 1];
+                const diff = m ? ko.pairedDiffs[m.horizon] : undefined;
+                const isBaseline = ko.scenario === 'baseline';
 
-      <div className="mt-4 divide-y divide-line border-t border-line">
-        {outcomes.map((outcome) => (
-          <div
-            key={outcome.name}
-            className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-3 sm:flex-nowrap"
-          >
-            <div className="flex min-w-0 flex-1 items-start gap-2.5">
-              <i className="mt-2 h-[3px] w-5 shrink-0" style={{ backgroundColor: outcome.color }} />
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold text-ink">{outcome.name}</div>
-                <div className="text-xs leading-snug text-muted">{outcome.description}</div>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-3">
-              <div className="text-right text-xs leading-snug text-ink-soft tabular-nums">
-                <div>
-                  {formatPercent(outcome.probability30)} <span className="text-muted">by Y{cutoff}</span>
-                </div>
-                <div>
-                  {outcome.medianBreakEvenYear !== null
-                    ? `median cross Y${outcome.medianBreakEvenYear}`
-                    : `final ${formatWater(outcome.finalMedianBalance)}`}
-                </div>
-              </div>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={loadDisabled}
-                title={
-                  loadDisabled
-                    ? 'Scenario loading is paused while results recompute'
-                    : `Load ${outcome.name} assumptions`
-                }
-                aria-label={`Load ${outcome.name} assumptions`}
-                onClick={() => onApply(outcome.name)}
-              >
-                Load
-              </Button>
-            </div>
-          </div>
-        ))}
-      </div>
+                return (
+                  <tr key={ko.scenario} className={isBaseline ? 'bg-teal/[0.05]' : ''}>
+                    <td className="py-2.5 pr-3 align-top">
+                      <div className="font-semibold text-ink">{ko.label}</div>
+                      <div className="mt-0.5 text-[11px] leading-snug text-muted">
+                        {ko.description}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-2 text-right align-top tabular-nums">
+                      <div className="font-semibold text-ink">
+                        {m ? formatPercent(m.probability, 1) : '—'}
+                      </div>
+                      {m && Number.isFinite(m.ciLow) && (
+                        <div className="text-[11px] text-muted">
+                          {formatPercentCI(m.ciLow, m.ciHigh, 1)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-2 text-right align-top tabular-nums">
+                      {isBaseline || !diff ? (
+                        <span className="text-muted">ref</span>
+                      ) : (
+                        <>
+                          <div
+                            className={
+                              'font-semibold ' +
+                              (diff.mean < -0.005
+                                ? 'text-teal'
+                                : diff.mean > 0.005
+                                  ? 'text-rust'
+                                  : 'text-ink-soft')
+                            }
+                          >
+                            {formatSignedPercentPoints(diff.mean, 1)}
+                          </div>
+                          <div className="text-[11px] text-muted">
+                            [{formatSignedPercentPoints(diff.ciLow, 1)},{' '}
+                            {formatSignedPercentPoints(diff.ciHigh, 1)}]
+                          </div>
+                        </>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-2 text-right align-top font-medium text-ink tabular-nums">
+                      {ko.beYearMedian !== null ? `Y${ko.beYearMedian}` : '—'}
+                    </td>
+                    <td className="py-2.5 pl-2 text-right align-top font-medium text-ink tabular-nums">
+                      {formatKm3(ko.nTP50)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </Tile>
   );
 }

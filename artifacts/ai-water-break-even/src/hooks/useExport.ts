@@ -1,22 +1,10 @@
 /**
- * Ensemble Summary CSV / Reproducibility JSON / high-DPI PNG export.
- *
- * The CSV is an ensemble summary (not individual path-level observations) in
- * one rectangular tidy schema (record, series, year, statistic, value, unit)
- * covering quantile summaries, break-even counts, scenario medians, run
- * metadata, and model assumptions. JSON snapshots the full model state —
- * including structural constants, sampling assumptions, sensitivity method,
- * and calculation definitions — for reproducibility; PNG re-renders the main
- * chart SVG onto an offscreen canvas at 3× scale.
+ * Ensemble Summary CSV / Reproducibility JSON / high-DPI PNG export for the
+ * frozen v0.3.0-freeze two-pathway (`desalination` + `solar_food`) model.
  */
 
 import { useCallback } from 'react';
-import {
-  SAMPLING_SPEC,
-  SCENARIO_SIM_CAP,
-  SENSITIVITY_SIM_CAP,
-  STRUCTURAL_ASSUMPTIONS,
-} from '@/domain/model/simulation-engine';
+import { GLOBAL_CONSUMPTION_PARAMETERS } from '@/domain/model/parameters-catalog';
 import { MODEL_VERSION, type SimulationResult } from '@/domain/model/types';
 
 const PNG_SCALE = 3;
@@ -26,7 +14,6 @@ export const REPRODUCIBILITY_JSON_FILENAME = 'ai-water-break-even-simulation.jso
 
 const CSV_HEADER = ['record', 'series', 'year', 'statistic', 'value', 'unit'];
 
-/** RFC 4180 field escaping: quote when needed, double embedded quotes. */
 export function csvEscape(field: string | number): string {
   const text = String(field);
   if (/[",\r\n]/.test(text)) {
@@ -35,17 +22,6 @@ export function csvEscape(field: string | number): string {
   return text;
 }
 
-const ASSUMPTION_UNITS: Record<string, string> = {
-  startingWaterUse: 'Mm3/yr',
-  aiGrowthRate: 'fraction/yr',
-  efficiencyImprovement: 'fraction/yr',
-  savingsPotential: 'Mm3/yr',
-  interventionEffectiveness: 'fraction',
-  adoptionRate: 'fraction',
-  realizationFactor: 'fraction',
-  attributionFraction: 'fraction',
-};
-
 function csvRow(fields: Array<string | number>): string {
   return fields.map(csvEscape).join(',');
 }
@@ -53,45 +29,57 @@ function csvRow(fields: Array<string | number>): string {
 /** Build the rectangular tidy Ensemble Summary CSV for a completed run. */
 export function buildEnsembleCSV(result: SimulationResult): string {
   const { summary } = result;
-  const { years, burden, savings, balance, breakEvenCounts, config } = summary;
+  const { years, cost, benefit, balance, breakEvenCounts, config } = summary;
   const rows: Array<Array<string | number>> = [CSV_HEADER];
 
   rows.push(['meta', 'run', '', 'model_version', MODEL_VERSION, '']);
+  rows.push(['meta', 'run', '', 'scenario', 'global/consumption', '']);
   rows.push(['meta', 'run', '', 'seed', config.seed, '']);
+  rows.push(['meta', 'run', '', 'start_year', config.startYear, 'year']);
   rows.push(['meta', 'run', '', 'horizon', config.horizon, 'years']);
   rows.push(['meta', 'run', '', 'simulations', config.simulations, 'paths']);
-  rows.push(['meta', 'run', '', 'volumes', 'millions of cubic meters', '']);
+  rows.push(['meta', 'run', '', 'sampling_method', summary.samplingMethod, '']);
+  rows.push(['meta', 'run', '', 'ci_method', summary.ciMethod, '']);
+  rows.push(['meta', 'run', '', 'n_replicates', summary.nReplicates ?? '', 'replicates']);
+  rows.push(['meta', 'run', '', 'volumes', 'cubic meters (1 km3 = 1e9 m3)', 'm3']);
   rows.push([
     'meta',
     'run',
     '',
     'summary_scope',
-    'Ensemble summary only (quantiles, break-even counts, scenario medians); does not contain individual path-level observations.',
-    '',
-  ]);
-  rows.push([
-    'meta',
-    'run',
-    '',
-    'full_payload',
-    'See the accompanying JSON export for the complete reproducibility payload.',
+    'Ensemble summary only (quantiles, milestones, conditional strata, CRN knockouts, PRCC/tornado); does not contain individual path-level observations.',
     '',
   ]);
 
-  for (const [key, value] of Object.entries(ASSUMPTION_UNITS)) {
-    rows.push(['assumption', key, '', 'value', config[key as keyof typeof config], value]);
+  for (const def of GLOBAL_CONSUMPTION_PARAMETERS) {
+    const b = config.parameters[def.name];
+    rows.push(['parameter', def.name, '', 'distribution', def.distribution, def.unit]);
+    rows.push(['parameter', def.name, '', 'low', b.low, def.unit]);
+    rows.push(['parameter', def.name, '', 'mode', b.mode, def.unit]);
+    rows.push(['parameter', def.name, '', 'high', b.high, def.unit]);
+    rows.push(['parameter', def.name, '', 'status', def.status, '']);
   }
 
+  for (const m of summary.milestones) {
+    rows.push(['milestone', `yr_${m.horizon}`, m.horizon, 'probability', m.probability, 'fraction']);
+    rows.push(['milestone', `yr_${m.horizon}`, m.horizon, 'ci_low', m.ciLow, 'fraction']);
+    rows.push(['milestone', `yr_${m.horizon}`, m.horizon, 'ci_high', m.ciHigh, 'fraction']);
+    rows.push(['milestone', `yr_${m.horizon}`, m.horizon, 'count', m.count, 'paths']);
+  }
+  rows.push(['milestone', 'never', '', 'probability', summary.neverProbability, 'fraction']);
+  rows.push(['milestone', 'never', '', 'ci_low', summary.neverCiLow, 'fraction']);
+  rows.push(['milestone', 'never', '', 'ci_high', summary.neverCiHigh, 'fraction']);
+
   const quantileStats = ['p5', 'p25', 'median', 'p75', 'p95'] as const;
-  const trajectories: Array<['burden' | 'savings' | 'balance', typeof burden]> = [
-    ['burden', burden],
-    ['savings', savings],
+  const trajectories: Array<['cost' | 'benefit' | 'balance', typeof cost]> = [
+    ['cost', cost],
+    ['benefit', benefit],
     ['balance', balance],
   ];
   for (let i = 0; i < years.length; i++) {
     for (const [series, percentiles] of trajectories) {
       for (const statistic of quantileStats) {
-        rows.push(['trajectory', series, years[i], statistic, percentiles[statistic][i], 'Mm3']);
+        rows.push(['trajectory', series, years[i], statistic, percentiles[statistic][i], 'm3']);
       }
     }
   }
@@ -101,77 +89,115 @@ export function buildEnsembleCSV(result: SimulationResult): string {
   }
   rows.push(['break_even', 'never', '', 'count', summary.neverCount, 'paths']);
 
-  for (const scenario of result.scenarios) {
-    for (let i = 0; i < years.length; i++) {
-      rows.push(['scenario', scenario.name, years[i], 'median_balance', scenario.medianBalance[i], 'Mm3']);
+  for (const stratum of result.conditional) {
+    rows.push(['conditional', stratum.pathway, '', 'n_deployed', stratum.nDeployed, 'paths']);
+    rows.push(['conditional', stratum.pathway, '', 'p_deploy', stratum.pDeploy, 'fraction']);
+    for (const m of stratum.milestones) {
+      rows.push([
+        'conditional',
+        stratum.pathway,
+        m.horizon,
+        'p_breakeven',
+        Number.isFinite(m.probability) ? m.probability : '',
+        'fraction',
+      ]);
+      rows.push([
+        'conditional',
+        stratum.pathway,
+        m.horizon,
+        'ci_low',
+        Number.isFinite(m.ciLow) ? m.ciLow : '',
+        'fraction',
+      ]);
+      rows.push([
+        'conditional',
+        stratum.pathway,
+        m.horizon,
+        'ci_high',
+        Number.isFinite(m.ciHigh) ? m.ciHigh : '',
+        'fraction',
+      ]);
     }
-    // The engine clamps probability cutoffs to the horizon; label the actual cutoffs.
-    const cutoff30 = Math.min(30, config.horizon);
-    const cutoff50 = Math.min(50, config.horizon);
-    rows.push(['scenario', scenario.name, '', `break_even_by_year_${cutoff30}`, scenario.probability30, 'fraction']);
-    if (cutoff50 > cutoff30) {
-      rows.push(['scenario', scenario.name, '', `break_even_by_year_${cutoff50}`, scenario.probability50, 'fraction']);
+    rows.push([
+      'conditional',
+      stratum.pathway,
+      '',
+      'p_never',
+      Number.isFinite(stratum.pNever) ? stratum.pNever : '',
+      'fraction',
+    ]);
+  }
+
+  for (const ko of result.knockouts) {
+    for (const m of ko.milestones) {
+      rows.push(['knockout', ko.scenario, m.horizon, 'p_breakeven', m.probability, 'fraction']);
+      const diff = ko.pairedDiffs[m.horizon];
+      if (diff) {
+        rows.push(['knockout', ko.scenario, m.horizon, 'diff_vs_baseline_mean', diff.mean, 'fraction']);
+        rows.push(['knockout', ko.scenario, m.horizon, 'diff_vs_baseline_ci_low', diff.ciLow, 'fraction']);
+        rows.push(['knockout', ko.scenario, m.horizon, 'diff_vs_baseline_ci_high', diff.ciHigh, 'fraction']);
+      }
     }
-    if (scenario.medianBreakEvenYear !== null) {
-      rows.push(['scenario', scenario.name, '', 'median_crossing_year', scenario.medianBreakEvenYear, 'years']);
-    }
-    rows.push(['scenario', scenario.name, '', 'final_median_balance', scenario.finalMedianBalance, 'Mm3']);
-    rows.push(['scenario', scenario.name, '', 'final_median_burden', scenario.finalMedianBurden, 'Mm3']);
+    rows.push(['knockout', ko.scenario, '', 'final_median_balance', ko.nTP50, 'm3']);
   }
 
   return rows.map(csvRow).join('\n');
 }
 
-/** Build the reproducibility JSON payload (serialize with JSON.stringify). */
+/** Build the reproducibility JSON payload for v0.3.0-freeze. */
 export function buildReproducibilityPayload(result: SimulationResult) {
   return {
     generatedAt: new Date().toISOString(),
     modelVersion: MODEL_VERSION,
+    scenario: {
+      region: 'global',
+      basis: 'consumption',
+      startYear: result.summary.config.startYear,
+      horizon: result.summary.config.horizon,
+    },
     engine: {
-      prng: 'xoshiro128** (SplitMix32 seeded, Math.imul, no BigInt)',
-      sustainedBreakEven:
-        'backwards scan for the last negative year; balance exactly zero is nonnegative',
-      quantiles: 'in-place Float64Array sort, Hyndman-Fan type 7',
-      burdenEquation: 'W_b(t) = W0 * (1 + g_ai)^t * (1 - e_water)^t (cumulative sum)',
-      savingsEquation:
-        'W_s(t) = S0 * 1.022^t * (1 - e^(-0.105*t)) * adoption * effectiveness * realization * attribution (cumulative sum)',
-      structuralAssumptions: {
-        ...STRUCTURAL_ASSUMPTIONS,
-        note: 'savingsGrowthMultiplier (1.022/yr) and adoptionSaturationRate (0.105/yr) are fixed illustrative model constants, not empirical findings.',
+      prng: 'xoshiro128** (SplitMix32 seeded, 32-bit Math.imul, no BigInt)',
+      samplingMethod: result.summary.samplingMethod,
+      ciMethod: result.summary.ciMethod,
+      nReplicates: result.summary.nReplicates,
+      equations: {
+        cost: 'C(t) = (W_direct + k * W_indirect) * (1 + g1)^min(t, G1) * (1 + g2)^max(t - G1, 0)',
+        ramp: 'ramp(t, L, R) = step(t > L) if R == 0 else clip((t - L) / R, 0, 1)',
+        benefitDesal: 'B_desal(t) = s_desal * alpha_desal * (D_desal * theta_desal) * ramp(t, L_desal, R_desal) * (1 - rho_desal)',
+        benefitSolarFood:
+          'B_solar_food(t) = s_solar_food * alpha_solar_food * (phi * A_solar_food * (1 - r_solar_food)) * ramp(t, L_solar_food, R_solar_food) * (1 - rho_solar_food)',
+        netBalance: 'N(t) = sum_{tau=1..t} (B_desal(tau) + B_solar_food(tau) - C(tau))',
+        sustainedBreakEven:
+          'earliest t in [1, T] such that N(tau) >= 0 for all tau in [t, T] (reverse cumulative minimum)',
       },
-      scenarioComparisonCapPaths: SCENARIO_SIM_CAP,
-      sensitivity: {
-        method: 'one-at-a-time low/high perturbations holding all other assumptions fixed (not variance-based global sensitivity)',
-        capPaths: SENSITIVITY_SIM_CAP,
-        seedStrategy:
-          'baseline uses config.seed; each parameter low/high probe pair shares config.seed + (index * 17 + 3)',
-        rejectionSamplingNote:
-          'Parameters draw sequentially from one FastPRNG stream per path; bounded rejection sampling and zero-draw boundary pins can shift downstream draws when a parameter is perturbed.',
-        metrics: {
-          finalBalance: 'median final-year net balance across paths',
-          probability30: 'share of paths with sustained crossing by year min(30, horizon)',
-          probability50: 'share of paths with sustained crossing by year min(50, horizon)',
-          meanCappedYear: 'mean of min(crossing year, horizon) over all paths',
-        },
-      },
-      sampling: SAMPLING_SPEC,
-      samplingNotes: [
-        'Parameters are sampled independently; each sampled parameter is held constant along its path.',
-        'Log-normal base values are distribution medians; truncated-normal base values are distribution locations, not realized means.',
-        'A parameter configured exactly at a sampling bound is drawn deterministically at that bound.',
-        'The model has no year-to-year random shocks and no correlation between assumptions.',
-      ],
+      statusNotice:
+        'Deployment probabilities (p_*), AI attribution shares (alpha_*), rebound factors (rho_*), and desalination gains (theta_*) are exploratory PLACEHOLDER priors. illustrative_blue_water_displacement_share is a cropland-displacement proxy, not a measured agricultural blue-water displacement share.',
+      parameters: GLOBAL_CONSUMPTION_PARAMETERS.map((def) => ({
+        name: def.name,
+        role: def.role,
+        unit: def.unit,
+        distribution: def.distribution,
+        bounds: result.summary.config.parameters[def.name],
+        status: def.status,
+        confidence: def.confidence,
+        source: def.source,
+      })),
     },
     reproducibility: {
-      note: `The same seed and configuration reproduce these results exactly under model version ${MODEL_VERSION}; no reproducibility is implied across future engine versions.`,
+      note: `Same seed, configuration, and parameter bounds reproduce these results under model version ${MODEL_VERSION}.`,
     },
     config: result.summary.config,
     summary: result.summary,
-    sensitivity: result.sensitivity,
-    scenarios: result.scenarios,
+    conditional: result.conditional,
+    knockouts: result.knockouts,
+    prcc: result.prcc,
+    tornado: result.tornado,
+    thresholdMap: result.thresholdMap,
     computeMs: result.computeMs,
   };
 }
+
+export const BLOB_REVOKE_DELAY_MS = 1000;
 
 function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -179,7 +205,7 @@ function downloadBlob(blob: Blob, filename: string): void {
   anchor.href = url;
   anchor.download = filename;
   anchor.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), BLOB_REVOKE_DELAY_MS);
 }
 
 export function useExport(result: SimulationResult | null, canExport = Boolean(result)) {

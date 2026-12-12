@@ -1,57 +1,81 @@
 import { describe, expect, it } from 'vitest';
+import { runSimulationSync } from '@/domain/model/simulation-engine';
+import { DEFAULT_CONFIG } from '@/domain/model/parameters-catalog';
 import {
-  ACRE_FOOT_M3,
+  KM3_IN_M3,
   buildNarrative,
-  CITY_500K_ANNUAL_MILLION_M3,
-  formatCityYears,
-  formatLakeShare,
-  formatPools,
-  LAKE_MEAD_HIGH_WATER_ELEVATION_FT,
-  LAKE_MEAD_MILLION_M3,
-  LAKE_MEAD_REFERENCE_ACRE_FEET,
-  LAKE_MEAD_REFERENCE_ELEVATION_FT,
-  OLYMPIC_POOL_M3,
-  physicalEquivalents,
+  formatKm3,
+  formatParameterValue,
+  formatPercent,
+  formatPercentCI,
+  formatSignedKm3,
+  m3ToKm3,
 } from './format';
+import { PARAMETER_BY_KEY } from '@/domain/model/parameters-catalog';
 
-describe('physical equivalents', () => {
-  it('derives Lake Mead reference volume from USBR 28,945,000 acre-feet at 1,221.4 ft', () => {
-    expect(LAKE_MEAD_REFERENCE_ACRE_FEET).toBe(28_945_000);
-    expect(LAKE_MEAD_REFERENCE_ELEVATION_FT).toBe(1221.4);
-    expect(LAKE_MEAD_HIGH_WATER_ELEVATION_FT).toBe(1229);
-    expect(LAKE_MEAD_MILLION_M3).toBeCloseTo((28_945_000 * ACRE_FOOT_M3) / 1_000_000, 6);
-    expect(LAKE_MEAD_MILLION_M3).toBeCloseTo(35703.13, 1);
-
-    const eq = physicalEquivalents(LAKE_MEAD_MILLION_M3);
-    expect(eq.lakeMeadShare).toBeCloseTo(1, 10);
-    expect(formatLakeShare(eq.lakeMeadShare)).toContain('1,221.4 ft');
+describe('global km³ unit formatting', () => {
+  it('converts m³ to km³ (1e9 m³ = 1 km³) cleanly', () => {
+    expect(KM3_IN_M3).toBe(1e9);
+    expect(m3ToKm3(0.49e9)).toBeCloseTo(0.49, 12);
+    expect(formatKm3(0.49e9)).toBe('0.49 km³');
+    expect(formatSignedKm3(43.09e9)).toBe('+43.1 km³');
+    expect(formatSignedKm3(-12.4e9)).toBe('-12.4 km³');
   });
 
-  it('marks Olympic swimming pools as approximate 2,500 m³ and 500k city as illustrative benchmark', () => {
-    expect(OLYMPIC_POOL_M3).toBe(2500);
-    expect(CITY_500K_ANNUAL_MILLION_M3).toBe(50);
-
-    const eq = physicalEquivalents(100);
-    expect(eq.pools).toBe(40_000);
-    expect(eq.cityYears).toBe(2);
-    expect(formatPools(eq.pools)).toContain('approx.');
-    expect(formatPools(eq.pools)).toContain('2,500 m³');
-    expect(formatCityYears(eq.cityYears)).toContain('benchmark');
-    expect(formatCityYears(eq.cityYears)).toContain('50 M m³/yr');
+  it('formats percent intervals and parameter units cleanly', () => {
+    expect(formatPercent(0.3228, 1)).toBe('32.3%');
+    expect(formatPercentCI(0.305, 0.341, 1)).toBe('30.5%–34.1%');
+    expect(formatParameterValue(PARAMETER_BY_KEY.W_direct_global_consumption, 0.49e9)).toBe(
+      '0.49 km³/yr',
+    );
+    expect(formatParameterValue(PARAMETER_BY_KEY.L_solar_food, 19)).toBe('19 yr');
+    expect(formatParameterValue(PARAMETER_BY_KEY.g_global, 0.2)).toBe('20%');
   });
 });
 
 describe('buildNarrative', () => {
-  it('accurately describes one-at-a-time perturbation output response without unsupported variance claims', () => {
-    const cases = [
-      buildNarrative(0.95, null, -500, 'AI growth rate', 50),
-      buildNarrative(0.05, 18, 2500, 'Savings potential', 50),
-      buildNarrative(0.35, 29, 800, 'Adoption rate', 50),
-    ];
-    for (const text of cases) {
-      expect(text).not.toMatch(/most of the spread|residual uncertainty|largely because of/i);
-      expect(text).toMatch(/one-at-a-time/i);
-      expect(text).toMatch(/fixed/i);
-    }
+  it('summarizes replicate counts, conditional solar-food odds, and leading PRCC driver', () => {
+    const sim = runSimulationSync({
+      ...DEFAULT_CONFIG,
+      simulations: 500,
+      nReplicates: 5,
+      horizon: 50,
+      seed: 42,
+    });
+    const text = buildNarrative(
+      {
+        config: sim.config,
+        samplingMethod: sim.config.samplingMethod,
+        ciMethod: 'replicate_lhs_t',
+        nReplicates: sim.config.nReplicates,
+        years: Array.from(sim.summary.years),
+        calendarYears: Array.from(sim.summary.years, (y) => sim.config.startYear + y),
+        cost: { p5: [], p25: [], median: [], p75: [], p95: [] },
+        benefit: { p5: [], p25: [], median: [], p75: [], p95: [] },
+        balance: { p5: [], p25: [], median: [], p75: [], p95: [] },
+        breakEvenCounts: Array.from(sim.summary.breakEvenYearCounts),
+        neverCount: sim.summary.neverCount,
+        milestones: sim.summary.milestones,
+        neverProbability: sim.summary.neverProbability,
+        neverCiLow: sim.summary.neverCiLow,
+        neverCiHigh: sim.summary.neverCiHigh,
+        neverSe: sim.summary.neverSe,
+        medianBreakEvenYear: sim.summary.medianBreakEvenYear,
+        beYearP5: sim.summary.beYearP5,
+        beYearP95: sim.summary.beYearP95,
+        finalMedianBalance: sim.summary.finalMedianBalance,
+        finalMedianCost: sim.summary.finalMedianCost,
+        finalMedianBenefit: sim.summary.finalMedianBenefit,
+        shareDesalBenefit: sim.summary.shareDesalBenefit,
+        shareSolarFoodBenefit: sim.summary.shareSolarFoodBenefit,
+      },
+      sim.prcc,
+      sim.conditional,
+    );
+
+    expect(text).toContain('5-replicate LHS');
+    expect(text).toContain('Conditional on solar-food deployment');
+    expect(text).toContain('PRCC');
+    expect(text).toContain('km³');
   });
 });

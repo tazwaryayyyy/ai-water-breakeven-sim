@@ -2,29 +2,58 @@ import { Activity, FileJson, FileSpreadsheet } from 'lucide-react';
 import { BentoGrid } from '@/components/bento/BentoGrid';
 import { MetricTile } from '@/components/bento/MetricTile';
 import { ProbabilityTile } from '@/components/bento/ProbabilityTile';
-import { ParameterScrubber, PARAMETER_SPECS } from '@/components/controls/ParameterScrubber';
+import {
+  CatalogParameterControl,
+  ParameterScrubber,
+} from '@/components/controls/ParameterScrubber';
 import { ScenarioSelector } from '@/components/controls/ScenarioSelector';
 import { MainBalanceChart } from '@/components/visualization/MainBalanceChart';
 import { SensitivityTornado } from '@/components/visualization/SensitivityTornado';
 import { ScenarioComparison } from '@/components/visualization/ScenarioComparison';
+import { ThresholdMapTile } from '@/components/visualization/ThresholdMapTile';
 import { Button } from '@/components/ui/Button';
 import { Tile } from '@/components/ui/Tile';
+import { GLOBAL_CONSUMPTION_PARAMETERS } from '@/domain/model/parameters-catalog';
+import { SCENARIO_PRESETS } from '@/domain/model/simulation-engine';
+import {
+  MODEL_VERSION,
+  RUN_CONTROL_LIMITS,
+  type ParameterGroup,
+  type WorkerStage,
+} from '@/domain/model/types';
 import { useSimulation } from '@/hooks/useSimulation';
 import { useExport } from '@/hooks/useExport';
 import { formatInt } from '@/lib/format';
-import {
-  ADOPTION_SATURATION_RATE,
-  SAVINGS_GROWTH,
-  SCENARIO_DEFINITIONS,
-  SCENARIO_PRESETS,
-} from '@/domain/model/simulation-engine';
-import { PARAMETER_LIMITS } from '@/domain/model/types';
 
-const STAGE_LABELS: Record<'baseline' | 'sensitivity' | 'scenarios', string> = {
-  baseline: 'Ensemble',
-  sensitivity: 'Sensitivity probes',
-  scenarios: 'Scenario comparison',
+const STAGE_LABELS: Record<WorkerStage, string> = {
+  baseline: 'Replicate-LHS ensemble',
+  conditional: 'Conditional strata',
+  knockouts: 'CRN knockouts',
+  sensitivity: 'PRCC & OAT sensitivity',
+  threshold: '2D threshold surface',
 };
+
+const GROUP_SECTIONS: ReadonlyArray<{
+  group: ParameterGroup;
+  title: string;
+  subtitle: string;
+}> = [
+  {
+    group: 'ai_compute',
+    title: 'AI Compute Water Consumption (C)',
+    subtitle: '2027 global baseline (scope 1+2 combined) and two-phase annual growth trajectory.',
+  },
+  {
+    group: 'desalination',
+    title: 'Pathway 1 · AI-Enabled Desalination (B_desal)',
+    subtitle: 'Global desalination inventory credit, cost/energy improvement gain, lag, ramp, attribution, and rebound.',
+  },
+  {
+    group: 'solar_food',
+    title: 'Pathway 2 · Solar Food / Electro-Agriculture (B_solar_food)',
+    subtitle: 'Agricultural blue-water displacement potential, relative intensity, lag, ramp, attribution, and rebound.',
+  },
+];
 
 function Masthead({
   isComputing,
@@ -36,7 +65,7 @@ function Masthead({
   onExportJSON,
 }: {
   isComputing: boolean;
-  stage: 'baseline' | 'sensitivity' | 'scenarios' | null;
+  stage: WorkerStage | null;
   fraction: number | null;
   exportsDisabled: boolean;
   exportDisabledReason?: string;
@@ -52,7 +81,7 @@ function Masthead({
             AI Water Break-Even
           </span>
           <span className="hidden text-xs font-medium text-muted sm:inline">
-            Monte Carlo scenario simulator
+            Monte Carlo scenario simulator · {MODEL_VERSION}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -66,7 +95,11 @@ function Masthead({
           >
             {isComputing ? (
               <>
-                <Activity size={14} className="animate-pulse motion-reduce:animate-none" aria-hidden="true" />
+                <Activity
+                  size={14}
+                  className="animate-pulse motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
                 {stage ? STAGE_LABELS[stage] : 'Computing'}
                 {percent !== null ? ` · ${percent}%` : ''}
               </>
@@ -112,15 +145,17 @@ export default function App() {
   const simulation = useSimulation();
   const {
     config,
-    setConfig,
     result,
-    resultMetric,
     isStale,
     error,
     computing,
-    sensitivityMetric,
+    sensitivityViewMode,
+    setSensitivityViewMode,
     activePreset,
-    updateParameter,
+    updateParameterNominal,
+    updateRunControl,
+    updateSamplingMethod,
+    updateThreshold,
     applyPreset,
     reset,
     newSeed,
@@ -134,13 +169,6 @@ export default function App() {
       : undefined;
 
   const { exportCSV, exportJSON, exportPNG } = useExport(result, !exportsDisabled);
-
-  const applyScenarioByName = (name: string) => {
-    if (isStale || computing.isComputing) return;
-    const definition = SCENARIO_DEFINITIONS.find((entry) => entry.name === name);
-    if (!definition) return;
-    setConfig(definition.derive(config));
-  };
 
   const resultHorizon = result?.summary.config.horizon ?? config.horizon;
 
@@ -159,17 +187,19 @@ export default function App() {
       <main className="mx-auto w-full max-w-[1440px] px-4 pb-8 md:px-8">
         <section className="border-b border-line py-7 md:py-9">
           <p className="text-xs font-semibold text-teal">
-            Monte Carlo ensemble · sustained break-even scenario analysis
+            Global consumption basis · {MODEL_VERSION} · two-pathway sustained break-even model
           </p>
           <h1 className="mt-2.5 max-w-3xl font-display text-[30px] leading-[1.1] tracking-tight text-ink sm:text-[36px] md:text-[44px]">
-            AI water use and the savings it could enable
+            AI water use versus desalination and solar-food offsets
           </h1>
           <p className="mt-4 max-w-2xl text-base leading-relaxed text-ink-soft">
-            Every path pairs a compounding AI water burden with AI-enabled savings that ramp in as
-            adoption grows. The question is not whether savings cross burden, it is whether they
-            cross and <em className="font-display">stay</em> crossed. All {formatInt(config.simulations)}{' '}
-            paths run off the main thread in a dedicated Web Worker; sliders re-dispatch a fresh
-            ensemble when you pause.
+            Each run pairs a two-phase AI water consumption trajectory with two potential
+            water-benefit pathways — desalination efficiency and solar-driven electro-agriculture —
+            across {formatInt(config.simulations)} paths (
+            {config.samplingMethod === 'replicate_lhs'
+              ? `${config.nReplicates} randomized LHS replicates`
+              : 'i.i.d. Monte Carlo'}
+            ) inside a dedicated Web Worker.
           </p>
         </section>
 
@@ -177,14 +207,19 @@ export default function App() {
           aria-label="Model accounting boundary"
           className="mt-4 border border-line bg-surface px-4 py-3 text-sm leading-relaxed text-ink-soft sm:text-[15px]"
         >
-          <strong className="font-semibold text-ink">Accounting boundary:</strong> This is a global
-          volume-based scenario comparison, not a location-adjusted water balance. Water source,
-          basin, scarcity, timing and consumptive-use differences are not modelled. A positive
-          balance does not establish a local or ecological water offset.
+          <strong className="font-semibold text-ink">Accounting boundary:</strong> This global
+          consumption-basis comparison aggregates cubic kilometers (km³ = 10⁹ m³) worldwide without
+          watershed, basin scarcity, or seasonal adjustments. Deployment probabilities, attribution
+          shares, rebound factors, and desalination gains remain exploratory{' '}
+          <span className="font-semibold text-rust">PLACEHOLDER</span> priors; a positive balance
+          does not establish a local water offset.
         </aside>
 
         {error && (
-          <div role="alert" className="mt-4 border border-rust/45 bg-rust/[0.06] px-4 py-3 text-sm text-rust">
+          <div
+            role="alert"
+            className="mt-4 border border-rust/45 bg-rust/[0.06] px-4 py-3 text-sm text-rust"
+          >
             {error}
           </div>
         )}
@@ -202,20 +237,24 @@ export default function App() {
                 : 'Recomputing for updated settings — showing previous completed run:'}
             </strong>{' '}
             <span className="tabular-nums">
-              {formatInt(result.summary.config.simulations)} paths ·{' '}
-              {result.summary.config.horizon}-year horizon · seed{' '}
-              {formatInt(result.summary.config.seed)} · starting water{' '}
-              {formatInt(result.summary.config.startingWaterUse)} M m³/yr · savings potential{' '}
-              {formatInt(result.summary.config.savingsPotential)} M m³/yr.
+              {formatInt(result.summary.config.simulations)} paths (
+              {result.summary.samplingMethod === 'replicate_lhs'
+                ? `${result.summary.nReplicates} LHS replicates`
+                : 'i.i.d. MC'}
+              ) · {result.summary.config.horizon}-year horizon · seed{' '}
+              {formatInt(result.summary.config.seed)}.
             </span>{' '}
-            Exports remain disabled until results match the active controls.
+            Exports remain disabled until outputs match the active controls.
           </div>
         )}
 
         <div className="mt-4 md:mt-6">
           <BentoGrid>
-            <MetricTile result={result} sensitivity={result?.sensitivity ?? []} isStale={isStale} />
-            <ProbabilityTile summary={result?.summary ?? null} />
+            <MetricTile result={result} isStale={isStale} />
+            <ProbabilityTile
+              summary={result?.summary ?? null}
+              conditional={result?.conditional ?? []}
+            />
             <MainBalanceChart
               summary={result?.summary ?? null}
               onExportPNG={exportPNG}
@@ -225,153 +264,213 @@ export default function App() {
 
             <Tile
               index="04"
-              title="Assumptions"
-              note="Scrub any value, the ensemble recomputes when you pause."
+              title="Model parameters & sampling controls"
+              note="Shifting any nominal parameter slides its [low, mode, high] uncertainty bounds cleanly while keeping provenance tags visible."
               className="xl:col-span-12"
               footer={
                 <span className="tabular-nums">
-                  {formatInt(config.simulations)} paths · {config.horizon}-year horizon · seed{' '}
-                  {formatInt(config.seed)}
-                  {config.simulations < 1000 ? ' · low path count may look noisy' : ''}
+                  {formatInt(config.simulations)} paths ·{' '}
+                  {config.samplingMethod === 'replicate_lhs'
+                    ? `${config.nReplicates} LHS replicates (${Math.floor(config.simulations / config.nReplicates)} draws/rep)`
+                    : 'i.i.d. Monte Carlo'}
+                  · {config.horizon}-year horizon ({config.startYear + 1}–
+                  {config.startYear + config.horizon}) · seed {formatInt(config.seed)}
                 </span>
               }
             >
               <ScenarioSelector
                 presets={SCENARIO_PRESETS}
                 activePreset={activePreset}
+                samplingMethod={config.samplingMethod}
                 onSelect={applyPreset}
+                onSamplingMethodChange={updateSamplingMethod}
                 onReset={reset}
                 onNewSeed={newSeed}
               />
+
               <div className="my-6 border-t border-dashed border-line" />
-              <div className="grid gap-x-8 gap-y-6 md:grid-cols-2 xl:grid-cols-4">
-                {PARAMETER_SPECS.map((spec) => (
-                  <ParameterScrubber
-                    key={spec.key}
-                    label={spec.label}
-                    hint={spec.hint}
-                    unit={spec.unit}
-                    display={spec.display}
-                    value={config[spec.key]}
-                    min={PARAMETER_LIMITS[spec.key].min}
-                    max={PARAMETER_LIMITS[spec.key].max}
-                    step={PARAMETER_LIMITS[spec.key].step}
-                    onChange={(value) => updateParameter(spec.key, value)}
-                    testId={`input-${spec.key}`}
-                  />
-                ))}
+
+              <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-4">
                 <ParameterScrubber
                   label="Time horizon"
-                  hint="Years simulated per path"
+                  hint={`Simulated years (${config.startYear + 1}–${config.startYear + config.horizon})`}
                   unit="yr"
                   value={config.horizon}
-                  min={PARAMETER_LIMITS.horizon.min}
-                  max={PARAMETER_LIMITS.horizon.max}
-                  step={PARAMETER_LIMITS.horizon.step}
+                  min={RUN_CONTROL_LIMITS.horizon.min}
+                  max={RUN_CONTROL_LIMITS.horizon.max}
+                  step={RUN_CONTROL_LIMITS.horizon.step}
                   display={(v) => `${v} yr`}
-                  onChange={(value) => updateParameter('horizon', value)}
+                  onChange={(value) => updateRunControl('horizon', value)}
                   testId="input-horizon"
                 />
                 <ParameterScrubber
                   label="Monte Carlo paths"
-                  hint="More paths steady the percentiles"
+                  hint="Total paths split across LHS replicates"
                   unit="paths"
                   value={config.simulations}
-                  min={PARAMETER_LIMITS.simulations.min}
-                  max={PARAMETER_LIMITS.simulations.max}
-                  step={PARAMETER_LIMITS.simulations.step}
+                  min={Math.max(RUN_CONTROL_LIMITS.simulations.min, 2 * config.nReplicates)}
+                  max={RUN_CONTROL_LIMITS.simulations.max}
+                  step={RUN_CONTROL_LIMITS.simulations.step}
                   display={(v) => formatInt(v)}
-                  onChange={(value) => updateParameter('simulations', value)}
+                  onChange={(value) => updateRunControl('simulations', value)}
                   testId="input-simulations"
                 />
+                <ParameterScrubber
+                  label="LHS replicates (K)"
+                  hint="Independent replicates for Student-t 95% CIs"
+                  unit="reps"
+                  value={config.nReplicates}
+                  min={RUN_CONTROL_LIMITS.nReplicates.min}
+                  max={RUN_CONTROL_LIMITS.nReplicates.max}
+                  step={RUN_CONTROL_LIMITS.nReplicates.step}
+                  disabled={config.samplingMethod !== 'replicate_lhs'}
+                  display={(v) => `${v}`}
+                  onChange={(value) => updateRunControl('nReplicates', value)}
+                  testId="input-nReplicates"
+                />
                 <div>
-                  <label
-                    htmlFor="input-seed"
-                    className="text-sm font-semibold text-ink"
-                  >
+                  <label htmlFor="input-seed" className="text-sm font-semibold text-ink">
                     Random seed
                   </label>
                   <p id="input-seed-hint" className="mt-0.5 text-xs text-muted">
-                    Same seed and assumptions reproduce the ensemble exactly.
+                    Exact seed reproduces every path deterministically.
                   </p>
                   <input
                     id="input-seed"
                     data-testid="input-seed"
                     aria-describedby="input-seed-hint"
                     type="number"
-                    min={PARAMETER_LIMITS.seed.min}
-                    max={PARAMETER_LIMITS.seed.max}
+                    min={RUN_CONTROL_LIMITS.seed.min}
+                    max={RUN_CONTROL_LIMITS.seed.max}
                     step={1}
                     value={config.seed}
                     onChange={(event) =>
-                      updateParameter('seed', Math.round(Number(event.target.value)) || 1)
+                      updateRunControl('seed', Math.round(Number(event.target.value)) || 1)
                     }
                     className="mt-2 min-h-9 w-full border border-line bg-surface px-3 py-1.5 font-display text-base text-ink tabular-nums focus-visible:border-teal focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-teal"
                   />
                 </div>
               </div>
+
+              <div className="mt-6 space-y-6 border-t border-dashed border-line pt-6">
+                {GROUP_SECTIONS.map((section) => {
+                  const params = GLOBAL_CONSUMPTION_PARAMETERS.filter(
+                    (p) => p.group === section.group,
+                  );
+                  return (
+                    <div key={section.group}>
+                      <div className="mb-3">
+                        <h3 className="text-sm font-semibold text-ink">{section.title}</h3>
+                        <p className="text-xs text-muted">{section.subtitle}</p>
+                      </div>
+                      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+                        {params.map((def) => (
+                          <CatalogParameterControl
+                            key={def.name}
+                            def={def}
+                            bounds={config.parameters[def.name]}
+                            onChangeNominal={(val) => updateParameterNominal(def.name, val)}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </Tile>
 
             <SensitivityTornado
-              results={result?.sensitivity ?? []}
-              selectedMetric={sensitivityMetric}
-              resultMetric={resultMetric ?? sensitivityMetric}
+              prcc={result?.prcc ?? []}
+              tornado={result?.tornado ?? []}
+              viewMode={sensitivityViewMode}
               resultHorizon={resultHorizon}
-              selectedHorizon={config.horizon}
-              onMetricChange={simulation.setSensitivityMetric}
+              onViewModeChange={setSensitivityViewMode}
             />
-            {result && (
-              <ScenarioComparison
-                outcomes={result.scenarios}
-                horizon={resultHorizon}
-                onApply={applyScenarioByName}
-                loadDisabled={isStale || computing.isComputing}
-              />
-            )}
+
+            <ScenarioComparison knockouts={result?.knockouts ?? []} horizon={resultHorizon} />
+
+            <ThresholdMapTile
+              thresholdConfig={config.threshold}
+              maxHorizon={config.horizon}
+              thresholdMap={result?.thresholdMap ?? null}
+              onChange={updateThreshold}
+            />
           </BentoGrid>
         </div>
 
         <footer className="mt-8 border-t border-line pt-6">
           <div className="grid gap-8 text-sm leading-relaxed text-ink-soft md:grid-cols-3">
             <div>
-              <h3 className="mb-2 text-sm font-semibold text-ink">Method</h3>
+              <h3 className="mb-2 text-sm font-semibold text-ink">Method &amp; Uncertainty</h3>
               <p>
-                Ensembles run in a dedicated Web Worker over flat Float64Arrays. Draws come from a
-                xoshiro128** generator (SplitMix32-seeded, 32-bit Math.imul arithmetic, no BigInt)
-                with Box–Muller normals, truncated-normal and log-normal parameter sampling. Each
-                path draws its eight parameters once, independently, and holds them constant across
-                the horizon; quantiles are read from in-place sorted year slices.
+                Simulations run in a dedicated Web Worker using a SplitMix32-seeded xoshiro128**
+                generator (32-bit <code>Math.imul</code> arithmetic, no BigInt). Replicate LHS
+                stratifies all uncertain parameters plus two latent deployment uniforms into{' '}
+                <em>K</em> independently seeded replicates and computes exact Student-<em>t</em> 95%
+                confidence intervals (<code>df = K − 1</code>). Conditional strata, paired CRN
+                knockouts, PRCC diagnostics, and 2D threshold surfaces share the same physical kernel.
               </p>
             </div>
             <div>
-              <h3 className="mb-2 text-sm font-semibold text-ink">Path equations</h3>
-              <p className="font-display text-base italic text-ink">
-                W<sub>b</sub>(t) = W₀ · (1 + g<sub>ai</sub>)<sup>t</sup> · (1 − e<sub>w</sub>)
-                <sup>t</sup>
+              <h3 className="mb-2 text-sm font-semibold text-ink">Frozen Equations ({MODEL_VERSION})</h3>
+              <p className="font-display text-sm italic leading-relaxed text-ink">
+                C(t) = (W<sub>dir</sub> + k·W<sub>ind</sub>)(1 + g₁)<sup>min(t,G₁)</sup>(1 + g₂)
+                <sup>max(t−G₁, 0)</sup>
                 <br />
-                W<sub>s</sub>(t) = S₀ · {SAVINGS_GROWTH}<sup>t</sup> · a(1 − e<sup>−{ADOPTION_SATURATION_RATE}t</sup>) · E · R · F
+                B<sub>desal</sub>(t) = s<sub>d</sub> α<sub>d</sub> D θ<sub>d</sub> ramp(t, L<sub>d</sub>, R<sub>d</sub>)(1 − ρ<sub>d</sub>)
+                <br />
+                B<sub>food</sub>(t) = s<sub>f</sub> α<sub>f</sub> φ A(1 − r) ramp(t, L<sub>f</sub>, R<sub>f</sub>)(1 − ρ<sub>f</sub>)
+                <br />
+                N(t) = Σ<sub>τ=1..t</sub> (B<sub>desal</sub>(τ) + B<sub>food</sub>(τ) − C(τ))
               </p>
-              <p className="mt-2">
-                Fixed structural assumptions: savings-potential growth multiplier ({SAVINGS_GROWTH}
-                /yr, +2.2% annually) and adoption saturation rate ({ADOPTION_SATURATION_RATE}/yr,
-                half-life ≈ 6.6 yr) are fixed illustrative model constants, not empirical findings. A
-                path breaks even at year T only if its net balance stays ≥ 0 from T through the
-                horizon.
+              <p className="mt-2 text-xs text-muted">
+                Sustained break-even year <em>t*</em> is the earliest year such that{' '}
+                <em>N(τ) ≥ 0</em> for all <em>τ ∈ [t*, T]</em>.
               </p>
             </div>
             <div>
-              <h3 className="mb-2 text-sm font-semibold text-ink">Reading the model</h3>
+              <h3 className="mb-2 text-sm font-semibold text-ink">Reference Model &amp; Caveats</h3>
               <p>
-                Net balance = cumulative AI-enabled savings − cumulative AI water burden; volumes
-                are aggregated globally in millions of m³ with no geography, source, scarcity, or
-                consumptive-use adjustment. Defaults are illustrative assumptions, not measured
-                inputs, empirical probabilities, or a forecast.
+                Faithfully ports the{' '}
+                <a
+                  href="https://github.com/tazwaryayyyy/ai-water-breakeven"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-medium text-teal underline underline-offset-2 hover:text-ink"
+                >
+                  ai-water-breakeven ({MODEL_VERSION})
+                </a>{' '}
+                <code>global/consumption</code> specification. Sourced baselines anchor{' '}
+                <code>W_direct</code>, <code>D_desal</code>, and <code>A_solar_food</code>, while{' '}
+                <code>illustrative_blue_water_displacement_share</code> (φ) is a cropland-displacement
+                proxy and deployment/attribution/rebound/desal-gain parameters are exploratory{' '}
+                <code>PLACEHOLDER</code> distributions.
               </p>
             </div>
           </div>
           <div className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4 text-xs text-muted">
-            <span>Interactive Monte Carlo scenario tool · illustrative assumptions</span>
-            <span>Made by Tazwar</span>
+            <span>
+              Interactive Monte Carlo scenario tool ·{' '}
+              <a
+                href="https://github.com/tazwaryayyyy/ai-water-breakeven"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-2 hover:text-ink"
+              >
+                ai-water-breakeven ({MODEL_VERSION})
+              </a>
+            </span>
+            <span>
+              Made by{' '}
+              <a
+                href="https://tazwaryayyyy.github.io/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-ink underline underline-offset-2 hover:text-teal"
+              >
+                Tazwar
+              </a>
+            </span>
           </div>
         </footer>
       </main>

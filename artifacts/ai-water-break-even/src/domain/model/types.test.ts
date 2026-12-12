@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applicableMilestones,
   DEFAULT_CONFIG,
+  GLOBAL_CONSUMPTION_PARAMETERS,
+  PARAMETER_BY_KEY,
   PARAMETER_KEYS,
-  PARAMETER_LIMITS,
-  probabilityAt,
-} from './types';
+} from './parameters-catalog';
+import { MODEL_VERSION, RUN_CONTROL_LIMITS, applicableMilestones } from './types';
 
 describe('applicableMilestones', () => {
   it('only returns milestones within the horizon', () => {
@@ -25,28 +25,33 @@ describe('applicableMilestones', () => {
   });
 });
 
-describe('probabilityAt', () => {
-  it('reads the milestone-specific cumulative probability', () => {
-    const probabilities = { y10: 0.1, y20: 0.2, y30: 0.3, y50: 0.5 };
-    expect(probabilityAt(probabilities, 10)).toBe(0.1);
-    expect(probabilityAt(probabilities, 20)).toBe(0.2);
-    expect(probabilityAt(probabilities, 30)).toBe(0.3);
-    expect(probabilityAt(probabilities, 50)).toBe(0.5);
+describe('v0.3.0-freeze parameter catalog and DEFAULT_CONFIG', () => {
+  it('matches frozen v0.3.0-freeze global/consumption dimensions (20 parameters)', () => {
+    expect(MODEL_VERSION).toBe('0.3.0-freeze');
+    expect(GLOBAL_CONSUMPTION_PARAMETERS).toHaveLength(20);
+    expect(PARAMETER_KEYS).toHaveLength(20);
+    expect(DEFAULT_CONFIG.simulations).toBe(25000);
+    expect(DEFAULT_CONFIG.nReplicates).toBe(25);
+    expect(DEFAULT_CONFIG.horizon).toBe(50);
+    expect(DEFAULT_CONFIG.startYear).toBe(2027);
+    expect(DEFAULT_CONFIG.seed).toBe(42);
+    expect(DEFAULT_CONFIG.samplingMethod).toBe('replicate_lhs');
   });
-});
 
-describe('PARAMETER_LIMITS', () => {
-  it('covers every model parameter and run control', () => {
-    for (const key of [...PARAMETER_KEYS, 'horizon', 'simulations', 'seed'] as const) {
-      const { min, max, step } = PARAMETER_LIMITS[key];
-      expect(min).toBeLessThan(max);
-      expect(step).toBeGreaterThan(0);
+  it('keeps every catalog parameter within legal domainMin..domainMax bounds', () => {
+    for (const def of GLOBAL_CONSUMPTION_PARAMETERS) {
+      expect(def.low).toBeLessThanOrEqual(def.mode);
+      expect(def.mode).toBeLessThanOrEqual(def.high);
+      expect(def.low).toBeGreaterThanOrEqual(def.domainMin);
+      expect(def.high).toBeLessThanOrEqual(def.domainMax);
+      expect(PARAMETER_BY_KEY[def.name]).toBe(def);
     }
   });
 
-  it('keeps the default configuration legal', () => {
-    for (const key of [...PARAMETER_KEYS, 'horizon', 'simulations', 'seed'] as const) {
-      const { min, max } = PARAMETER_LIMITS[key];
+  it('keeps default run controls inside RUN_CONTROL_LIMITS', () => {
+    for (const key of ['horizon', 'simulations', 'nReplicates', 'seed'] as const) {
+      const { min, max, step } = RUN_CONTROL_LIMITS[key];
+      expect(step).toBeGreaterThan(0);
       expect(DEFAULT_CONFIG[key]).toBeGreaterThanOrEqual(min);
       expect(DEFAULT_CONFIG[key]).toBeLessThanOrEqual(max);
     }

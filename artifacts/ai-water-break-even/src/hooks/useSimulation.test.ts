@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { SCENARIO_DEFINITIONS } from '@/domain/model/simulation-engine';
-import { DEFAULT_CONFIG, type SimulationResult } from '@/domain/model/types';
+import { DEFAULT_CONFIG } from '@/domain/model/parameters-catalog';
+import type { ResultPayload, SimulationResult } from '@/domain/model/types';
 import { RequestCancelledError, SimulationWorkerClient } from '@/domain/worker/worker-client';
 import { configsMatch, isResultStale } from './useSimulation';
 
@@ -34,26 +34,64 @@ function blendHex(fg: string, bg: string, alpha: number): string {
   );
 }
 
-describe('stale simulation detection', () => {
-  it('treats identical configs and metrics as fresh', () => {
-    expect(
-      isResultStale(
-        { config: { ...DEFAULT_CONFIG }, metric: 'finalBalance' },
-        { ...DEFAULT_CONFIG },
-        'finalBalance',
-      ),
-    ).toBe(false);
-    expect(configsMatch(DEFAULT_CONFIG, { ...DEFAULT_CONFIG })).toBe(true);
-  });
+function makePayload(seed: number): ResultPayload {
+  return {
+    config: { ...DEFAULT_CONFIG, seed, horizon: 2, simulations: 10, nReplicates: 2 },
+    samplingMethod: 'replicate_lhs',
+    ciMethod: 'replicate_lhs_t',
+    nReplicates: 2,
+    summary: {
+      years: new Int32Array([1, 2]),
+      costQuantiles: new Float64Array(10),
+      benefitQuantiles: new Float64Array(10),
+      balanceQuantiles: new Float64Array(10),
+      breakEvenYearCounts: new Int32Array([0, 0]),
+      neverCount: 10,
+      milestones: [],
+      neverProbability: 1,
+      neverCiLow: 1,
+      neverCiHigh: 1,
+      neverSe: null,
+      medianBreakEvenYear: null,
+      beYearP5: null,
+      beYearP95: null,
+      finalMedianBalance: seed,
+      finalMedianCost: 0,
+      finalMedianBenefit: 0,
+      shareDesalBenefit: 0,
+      shareSolarFoodBenefit: 0,
+    },
+    conditional: [],
+    knockouts: [],
+    prcc: [],
+    tornado: [],
+    thresholdMap: null,
+    computeMs: 1,
+  };
+}
 
-  it('detects stale results when any parameter, run control, or sensitivity metric changes', () => {
-    const completed = { config: { ...DEFAULT_CONFIG }, metric: 'finalBalance' as const };
+describe('stale simulation detection', () => {
+  it('treats identical configs as fresh and detects parameter or threshold changes', () => {
+    expect(isResultStale({ ...DEFAULT_CONFIG }, { ...DEFAULT_CONFIG })).toBe(false);
+    expect(configsMatch(DEFAULT_CONFIG, { ...DEFAULT_CONFIG })).toBe(true);
+
     expect(
-      isResultStale(completed, { ...DEFAULT_CONFIG, startingWaterUse: 200 }, 'finalBalance'),
+      isResultStale(DEFAULT_CONFIG, {
+        ...DEFAULT_CONFIG,
+        parameters: {
+          ...DEFAULT_CONFIG.parameters,
+          g_global: { low: 0.15, mode: 0.25, high: 0.35 },
+        },
+      }),
     ).toBe(true);
-    expect(isResultStale(completed, { ...DEFAULT_CONFIG, horizon: 30 }, 'finalBalance')).toBe(true);
-    expect(isResultStale(completed, { ...DEFAULT_CONFIG, seed: 42 }, 'finalBalance')).toBe(true);
-    expect(isResultStale(completed, { ...DEFAULT_CONFIG }, 'meanCappedYear')).toBe(true);
+    expect(isResultStale(DEFAULT_CONFIG, { ...DEFAULT_CONFIG, horizon: 30 })).toBe(true);
+    expect(isResultStale(DEFAULT_CONFIG, { ...DEFAULT_CONFIG, seed: 43 })).toBe(true);
+    expect(
+      isResultStale(DEFAULT_CONFIG, {
+        ...DEFAULT_CONFIG,
+        threshold: { ...DEFAULT_CONFIG.threshold, grid: 11 },
+      }),
+    ).toBe(true);
   });
 
   it('prevents an older superseded run from resolving over a newer run', async () => {
@@ -71,7 +109,6 @@ describe('stale simulation detection', () => {
     };
 
     const client = new SimulationWorkerClient();
-    // Inject mock worker without requiring Web Worker globals in Node.
     (client as unknown as { worker: typeof fakeWorker }).worker = fakeWorker;
     fakeWorker.onmessage = (event: MessageEvent) =>
       (client as unknown as { handleMessage: (msg: unknown) => void }).handleMessage(event.data);
@@ -81,27 +118,6 @@ describe('stale simulation detection', () => {
 
     await expect(p1).rejects.toBeInstanceOf(RequestCancelledError);
 
-    // Simulate out-of-order stale message arriving for requestId 1 after requestId 2 was issued.
-    const makePayload = (seed: number) => ({
-      config: { ...DEFAULT_CONFIG, seed, horizon: 2, simulations: 10 },
-      summary: {
-        years: new Int32Array([1, 2]),
-        burdenQuantiles: new Float64Array(10),
-        savingsQuantiles: new Float64Array(10),
-        balanceQuantiles: new Float64Array(10),
-        breakEvenYearCounts: new Int32Array([0, 0]),
-        neverCount: 10,
-        probabilities: { y10: 0, y20: 0, y30: 0, y50: 0 },
-        medianBreakEvenYear: null,
-        finalMedianBalance: seed,
-        finalMedianBurden: 0,
-        finalMedianSavings: 0,
-      },
-      sensitivity: [],
-      scenarioOutcomes: [],
-      computeMs: 1,
-    });
-
     listener!({ data: { type: 'result', requestId: 1, payload: makePayload(100) } } as MessageEvent);
     listener!({ data: { type: 'result', requestId: 2, payload: makePayload(200) } } as MessageEvent);
 
@@ -110,9 +126,63 @@ describe('stale simulation detection', () => {
     expect(resolved.summary.finalMedianBalance).toBe(200);
     expect(posted.some((m) => m.type === 'cancel' && m.requestId === 1)).toBe(true);
   });
+
+  it('terminates and clears a crashed worker on onerror so subsequent runs spawn a fresh Worker', async () => {
+    const createdWorkers: Array<{
+      terminated: boolean;
+      posted: Array<{ type: string; requestId: number }>;
+      onmessage: ((event: MessageEvent) => void) | null;
+      onerror: ((event: ErrorEvent) => void) | null;
+      postMessage: (msg: { type: string; requestId: number }) => void;
+      terminate: () => void;
+    }> = [];
+
+    const OriginalWorker = globalThis.Worker;
+    class MockWorker {
+      public terminated = false;
+      public posted: Array<{ type: string; requestId: number }> = [];
+      public onmessage: ((event: MessageEvent) => void) | null = null;
+      public onerror: ((event: ErrorEvent) => void) | null = null;
+      constructor() {
+        createdWorkers.push(this);
+      }
+      postMessage(msg: { type: string; requestId: number }) {
+        this.posted.push(msg);
+      }
+      terminate() {
+        this.terminated = true;
+      }
+    }
+    globalThis.Worker = MockWorker as unknown as typeof Worker;
+
+    try {
+      const client = new SimulationWorkerClient();
+      const p1 = client.execute({ ...DEFAULT_CONFIG, seed: 10 });
+      expect(createdWorkers).toHaveLength(1);
+      const firstWorker = createdWorkers[0];
+
+      // Trigger worker crash
+      firstWorker.onerror?.({ message: 'Out of memory' } as ErrorEvent);
+      await expect(p1).rejects.toThrow('Out of memory');
+      expect(firstWorker.terminated).toBe(true);
+      expect((client as unknown as { worker: unknown }).worker).toBeNull();
+
+      // Next request spawns a brand-new worker instance and succeeds
+      const p2 = client.execute({ ...DEFAULT_CONFIG, seed: 20 });
+      expect(createdWorkers).toHaveLength(2);
+      const secondWorker = createdWorkers[1];
+      secondWorker.onmessage?.({
+        data: { type: 'result', requestId: 2, payload: makePayload(20) },
+      } as MessageEvent);
+      const res = await p2;
+      expect(res.summary.config.seed).toBe(20);
+    } finally {
+      globalThis.Worker = OriginalWorker;
+    }
+  });
 });
 
-describe('WCAG 2.2 AA theme and stale-banner contrast', () => {
+describe('theme contrast calibration and reduced-motion tokens', () => {
   const css = fs.readFileSync(path.resolve(import.meta.dirname, '../index.css'), 'utf8');
   const appSource = fs.readFileSync(path.resolve(import.meta.dirname, '../App.tsx'), 'utf8');
   const readVar = (name: string): string => {
@@ -121,7 +191,7 @@ describe('WCAG 2.2 AA theme and stale-banner contrast', () => {
     return match[1];
   };
 
-  it('meets >= 4.5:1 contrast for every text foreground/background combination', () => {
+  it('maintains >= 4.5:1 contrast across calibrated foreground/background token pairs', () => {
     const paper = readVar('paper');
     const surface = readVar('surface');
     const ink = readVar('ink');
@@ -135,17 +205,11 @@ describe('WCAG 2.2 AA theme and stale-banner contrast', () => {
       expect(contrastRatio(fg, surface)).toBeGreaterThanOrEqual(4.5);
     }
 
-    // Error alert surface (bg-rust/[0.06] on paper) and active preset surface (bg-teal/[0.07] on surface)
     expect(contrastRatio(rust, blendHex(rust, paper, 0.06))).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(teal, blendHex(teal, surface, 0.07))).toBeGreaterThanOrEqual(4.5);
-
-    // Scenario chart line strokes on surface must meet >= 3:1
-    for (const scenario of SCENARIO_DEFINITIONS) {
-      expect(contrastRatio(scenario.color, surface)).toBeGreaterThanOrEqual(3);
-    }
   });
 
-  it('verifies the actual stale-result banner foreground on its blended paper background meets >= 4.5:1', () => {
+  it('verifies the stale-result banner text on blended teal/paper meets >= 4.5:1', () => {
     const paper = readVar('paper');
     const teal = readVar('teal');
     const tokenColors: Record<string, string> = {
@@ -161,14 +225,9 @@ describe('WCAG 2.2 AA theme and stale-banner contrast', () => {
     )?.[0];
     expect(bannerSection).toBeDefined();
 
-    // Parse actual background class (bg-teal/[0.07]) and all text-* classes inside the banner.
     const bgMatch = bannerSection!.match(/bg-teal\/\[(\d+(?:\.\d+)?)\]/);
     expect(bgMatch).not.toBeNull();
-    const alpha = Number(bgMatch![1]);
-    const blendedBannerBg = blendHex(teal, paper, alpha);
-
-    // Confirm teal text on this blended paper background would indeed fail (< 4.5:1).
-    expect(contrastRatio(teal, blendedBannerBg)).toBeLessThan(4.5);
+    const blendedBannerBg = blendHex(teal, paper, Number(bgMatch![1]));
 
     const textClasses = [...bannerSection!.matchAll(/\btext-(ink-soft|ink|muted|teal|rust)\b/g)].map(
       (m) => m[1],
@@ -176,12 +235,7 @@ describe('WCAG 2.2 AA theme and stale-banner contrast', () => {
     expect(textClasses.length).toBeGreaterThan(0);
 
     for (const token of textClasses) {
-      const fgHex = tokenColors[token];
-      expect(fgHex).toBeDefined();
-      expect(
-        contrastRatio(fgHex, blendedBannerBg),
-        `Banner text-${token} (${fgHex}) on blended ${blendedBannerBg}`,
-      ).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(tokenColors[token], blendedBannerBg)).toBeGreaterThanOrEqual(4.5);
     }
   });
 

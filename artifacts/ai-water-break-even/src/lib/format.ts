@@ -1,120 +1,147 @@
 /**
- * Editorial formatting helpers and physical water equivalents.
+ * Editorial formatting helpers for the frozen v0.3.0-freeze global/consumption
+ * AI water break-even simulator.
  *
- * Volumes are millions of cubic meters (M m³). Reference quantities:
- *   Olympic swimming pool (approx.) = 2,500 m³ (assumes nominal 50 m × 25 m × 2 m;
- *     competition pool depths vary)
- *   Lake Mead reference storage     = 28,945,000 acre-feet at elevation 1,221.4 ft
- *     (≈ 35,703.13 M m³ using 1 acre-foot = 1,233.48183754752 m³; USBR Hoover Dam
- *     FAQs, distinct from the high-water line at elevation 1,229 ft)
- *   City of 500,000 benchmark       = 50 M m³ per year (illustrative fixed benchmark,
- *     ≈ 274 L per person per day across 365 days; not a universal municipal figure)
+ * Internal physics run in exact cubic meters (m³ or m³/yr) matching Python
+ * `model.py`. Global quantities are presented in cubic kilometers (km³ = 10⁹ m³
+ * = 1 billion m³).
  */
 
-export const OLYMPIC_POOL_M3 = 2500;
-export const ACRE_FOOT_M3 = 1233.48183754752;
-export const LAKE_MEAD_REFERENCE_ACRE_FEET = 28_945_000;
-export const LAKE_MEAD_REFERENCE_ELEVATION_FT = 1221.4;
-export const LAKE_MEAD_HIGH_WATER_ELEVATION_FT = 1229;
-export const LAKE_MEAD_MILLION_M3 =
-  (LAKE_MEAD_REFERENCE_ACRE_FEET * ACRE_FOOT_M3) / 1_000_000;
-export const CITY_500K_ANNUAL_MILLION_M3 = 50;
+import type {
+  ConditionalStratumResult,
+  ParameterDefinition,
+  PrccDriver,
+  SimulationSummary,
+} from '@/domain/model/types';
+
+export const KM3_IN_M3 = 1e9;
 
 const intFormatter = new Intl.NumberFormat('en-US');
-const oneDecimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+const oneDecimal = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
 const twoDecimals = new Intl.NumberFormat('en-US', {
   minimumFractionDigits: 0,
   maximumFractionDigits: 2,
 });
+const threeDecimals = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 3,
+});
 
-/** Compact volume label in M m³ (e.g. 1,250 or 12.5k). */
-export function formatWater(value: number): string {
-  const absolute = Math.abs(value);
-  if (absolute >= 10_000) return `${oneDecimal.format(value / 1000)}k`;
-  if (absolute >= 100) return intFormatter.format(Math.round(value));
-  return twoDecimals.format(value);
+export function m3ToKm3(m3: number): number {
+  return m3 / KM3_IN_M3;
 }
 
 export function formatInt(value: number): string {
-  return intFormatter.format(value);
+  return intFormatter.format(Math.round(value));
 }
 
-export function formatPercent(fraction: number, digits = 0): string {
+/** Format a volume in m³ as compact km³ (billion m³) without unit suffix. */
+export function formatKm3Number(m3: number): string {
+  if (!Number.isFinite(m3)) return '—';
+  const km3 = m3ToKm3(m3);
+  const abs = Math.abs(km3);
+  if (abs >= 10_000) return `${oneDecimal.format(km3 / 1000)}k`;
+  if (abs >= 100) return intFormatter.format(Math.round(km3));
+  if (abs >= 10) return oneDecimal.format(km3);
+  if (abs >= 0.01 || abs === 0) return twoDecimals.format(km3);
+  return threeDecimals.format(km3);
+}
+
+/** Format a volume in m³ with `km³` unit (e.g. `0.49 km³`, `-43.1 km³`). */
+export function formatKm3(m3: number): string {
+  return `${formatKm3Number(m3)} km³`;
+}
+
+/** Explicit signed km³ readout (e.g. `+43.1 km³`, `-12.4 km³`). */
+export function formatSignedKm3(m3: number): string {
+  if (!Number.isFinite(m3)) return '—';
+  const formatted = formatKm3Number(m3);
+  if (m3 > 0 && !formatted.startsWith('+')) return `+${formatted} km³`;
+  return `${formatted} km³`;
+}
+
+export function formatPercent(fraction: number, digits = 1): string {
+  if (!Number.isFinite(fraction)) return '—';
   const percent = fraction * 100;
-  if (Number.isInteger(percent) || digits === 0) {
-    return `${Math.round(percent)}%`;
+  if (digits === 0) return `${Math.round(percent)}%`;
+  return `${new Intl.NumberFormat('en-US', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(percent)}%`;
+}
+
+export function formatPercentCI(ciLow: number, ciHigh: number, digits = 1): string {
+  if (!Number.isFinite(ciLow) || !Number.isFinite(ciHigh)) return '—';
+  return `${formatPercent(ciLow, digits)}–${formatPercent(ciHigh, digits)}`;
+}
+
+export function formatSignedPercentPoints(fractionDelta: number, digits = 1): string {
+  if (!Number.isFinite(fractionDelta)) return '—';
+  const pp = fractionDelta * 100;
+  const sign = pp > 0 ? '+' : '';
+  return `${sign}${new Intl.NumberFormat('en-US', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(pp)} pp`;
+}
+
+/** Format any parameter value from GLOBAL_CONSUMPTION_PARAMETERS using its physical unit. */
+export function formatParameterValue(def: ParameterDefinition, value: number): string {
+  if (!Number.isFinite(value)) return '—';
+  if (def.unit === 'm^3/yr') {
+    return `${formatKm3Number(value)} km³/yr`;
   }
-  return `${new Intl.NumberFormat('en-US', { maximumFractionDigits: digits }).format(percent)}%`;
+  if (def.unit === 'yr') {
+    return `${twoDecimals.format(value)} yr`;
+  }
+  // Growth rates g_global and g2_global can be negative; format rates & fractions as %
+  return `${twoDecimals.format(value * 100)}%`;
 }
 
-export interface PhysicalEquivalents {
-  /** Signed volume expressed in approximate Olympic swimming pools (50×25×2 m ≈ 2,500 m³). */
-  pools: number;
-  /** Share of Lake Mead storage at elevation 1,221.4 ft (28,945,000 acre-ft ≈ 35,703 M m³). */
-  lakeMeadShare: number;
-  /** Years of an illustrative fixed 50 M m³/yr benchmark for 500,000 residents (~274 L/person/day). */
-  cityYears: number;
-  negative: boolean;
-}
-
-export function physicalEquivalents(millionM3: number): PhysicalEquivalents {
-  const pools = (millionM3 * 1_000_000) / OLYMPIC_POOL_M3;
-  return {
-    pools,
-    lakeMeadShare: Math.abs(millionM3) / LAKE_MEAD_MILLION_M3,
-    cityYears: millionM3 / CITY_500K_ANNUAL_MILLION_M3,
-    negative: millionM3 < 0,
-  };
-}
-
-/** "18,400 approx. Olympic pools (~2,500 m³)" short label for inline callouts. */
-export function formatPools(pools: number): string {
-  const count =
-    Math.abs(pools) >= 1000
-      ? formatInt(Math.round(pools))
-      : Math.abs(pools) >= 10
-        ? String(Math.round(pools))
-        : oneDecimal.format(pools);
-  return `${count} approx. Olympic pools (~2,500 m³)`;
-}
-
-/** Share label explicitly tied to Lake Mead's 1,221.4 ft reference elevation. */
-export function formatLakeShare(share: number): string {
-  const percent = share * 100;
-  if (percent < 0.1) return '<0.1% of Lake Mead (1,221.4 ft ref.)';
-  if (percent >= 100) return `${Math.round(percent)}% of Lake Mead (1,221.4 ft ref.)`;
-  return `${oneDecimal.format(percent)}% of Lake Mead (1,221.4 ft ref.)`;
-}
-
-/** "2.6 yr of a 50 M m³/yr city benchmark (500k)". */
-export function formatCityYears(cityYears: number): string {
-  const absolute = Math.abs(cityYears);
-  const magnitude =
-    absolute >= 100 ? formatInt(Math.round(absolute)) : oneDecimal.format(absolute);
-  return `${magnitude} yr of a 50 M m³/yr city benchmark (500k)`;
+export function formatParameterBoundsSummary(
+  def: ParameterDefinition,
+  low: number,
+  mode: number,
+  high: number,
+): string {
+  if (def.distribution === 'fixed' || Math.abs(high - low) < 1e-12) {
+    return formatParameterValue(def, mode);
+  }
+  if (def.distribution === 'uniform') {
+    return `Uniform [${formatParameterValue(def, low)}, ${formatParameterValue(def, high)}]`;
+  }
+  return `Tri [${formatParameterValue(def, low)}, ${formatParameterValue(def, mode)}, ${formatParameterValue(def, high)}]`;
 }
 
 /**
- * One-sentence editorial reading of the ensemble. Avoids unsupported
- * variance-attribution claims: sensitivity output reflects one-at-a-time
- * low/high perturbations with all other assumptions held fixed.
+ * Concise, grounded interpretation of the current v0.3.0-freeze ensemble.
  */
 export function buildNarrative(
-  neverProbability: number,
-  medianBreakEvenYear: number | null,
-  finalMedianBalance: number,
-  dominantLabel: string | null,
-  horizon: number,
+  summary: SimulationSummary,
+  prcc: PrccDriver[],
+  conditional: ConditionalStratumResult[],
 ): string {
-  const dominant = dominantLabel ? dominantLabel.toLowerCase() : 'the leading parameter';
-  if (neverProbability > 0.9) {
-    return `Almost no simulated path reached sustained break-even within ${horizon} years; the median final balance was ${formatWater(Math.abs(finalMedianBalance))} M m³ short. Under the selected one-at-a-time perturbations (other assumptions held fixed), ${dominant} produced the largest output response.`;
+  const horizon = summary.config.horizon;
+  const finalMilestone = summary.milestones[summary.milestones.length - 1];
+  const sf = conditional.find((c) => c.pathway === 'solar_food');
+  const sfMilestone = sf?.milestones[sf.milestones.length - 1];
+  const topDriver = prcc.find((d) => d.absPrcc !== null);
+
+  const reachPct = finalMilestone ? formatPercent(finalMilestone.probability, 1) : formatPercent(1 - summary.neverProbability, 1);
+  const sfText =
+    sfMilestone && Number.isFinite(sfMilestone.probability)
+      ? ` Conditional on solar-food deployment (${formatPercent(sf?.pDeploy ?? 0, 1)} of runs), year-${sfMilestone.horizon} sustained break-even reaches ${formatPercent(sfMilestone.probability, 1)} (${formatPercentCI(sfMilestone.ciLow, sfMilestone.ciHigh, 1)}).`
+      : '';
+  const driverText = topDriver && topDriver.prcc !== null
+    ? ` Leading terminal-balance rank driver (PRCC): ${topDriver.label} (${topDriver.prcc >= 0 ? '+' : ''}${topDriver.prcc.toFixed(2)}).`
+    : '';
+
+  if (summary.medianBreakEvenYear !== null) {
+    return `Across ${formatInt(summary.config.simulations)} ${summary.samplingMethod === 'replicate_lhs' ? `${summary.nReplicates}-replicate LHS` : 'i.i.d.'} paths over ${horizon} years, ${reachPct} reach sustained break-even by year ${finalMilestone?.horizon ?? horizon} (conditional median crossing year ${summary.medianBreakEvenYear}, terminal median N(T) = ${formatSignedKm3(summary.finalMedianBalance)}).${sfText}${driverText}`;
   }
-  if (medianBreakEvenYear === null) {
-    return `No path crossed zero and stayed there through year ${horizon}; cumulative simulated burden exceeded credited savings in every ensemble member.`;
-  }
-  if (neverProbability < 0.15) {
-    return `Most simulated paths reached sustained break-even around year ${medianBreakEvenYear} and stayed nonnegative through year ${horizon}; under the selected one-at-a-time perturbations (other assumptions held fixed), ${dominant} produced the largest output response.`;
-  }
-  return `Under these assumptions, ${Math.round((1 - neverProbability) * 100)}% of simulated paths reach sustained break-even (median crossing year ${medianBreakEvenYear}) while ${Math.round(neverProbability * 100)}% remain below zero at year ${horizon}; under one-at-a-time perturbations with other assumptions fixed, ${dominant} produced the largest output response.`;
+
+  return `Across ${formatInt(summary.config.simulations)} paths over ${horizon} years, ${reachPct} reach sustained break-even by year ${finalMilestone?.horizon ?? horizon} (terminal median N(T) = ${formatSignedKm3(summary.finalMedianBalance)}).${sfText}${driverText}`;
 }

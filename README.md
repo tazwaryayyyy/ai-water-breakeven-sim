@@ -1,36 +1,84 @@
 # AI Water Break-Even Simulator
 
-An interactive Monte Carlo scenario-analysis tool comparing cumulative AI
-operational water burden with water savings credited to AI-enabled
-interventions. All computation runs off the main thread in a dedicated Web
-Worker.
+Interactive Web Worker Monte Carlo simulator implementing the frozen
+`v0.3.0-freeze` two-pathway (`desalination` + `solar_food`, `global/consumption`)
+model from [tazwaryayyyy/ai-water-breakeven](https://github.com/tazwaryayyyy/ai-water-breakeven).
 
-## What it is
+## What it models
 
-Each run samples uncertain assumptions and estimates the share of simulated
-paths that reach **sustained break-even** within the selected horizon. A path
-breaks even at year T if and only if its cumulative net balance stays ≥ 0 from
-T through the end of the horizon — found by scanning backwards for the last
-negative year.
+Each simulation compares cumulative global AI compute water consumption $C(t)$
+against cumulative water benefits attributed to AI across two pathways:
+AI-enabled desalination gains ($B_{\text{desal}}(t)$) and solar-driven
+electro-agriculture displacing crop water use ($B_{\text{solar\_food}}(t)$),
+across $t = 1 \dots T$ (default $T = 50$, baseline year $2027 \rightarrow
+2028\text{–}2077$).
+
+A simulated path reaches **sustained break-even** at earliest year $t^* \in [1,
+T]$ if and only if its cumulative net balance stays nonnegative through the end
+of the horizon:
+
+$$N(t) = \sum_{\tau=1}^{t} \left(B_{\text{desal}}(\tau) + B_{\text{solar\_food}}(\tau) - C(\tau)\right), \qquad N(\tau) \ge 0 \ \forall \tau \in [t^*, T]$$
 
 The implementation lives in [artifacts/ai-water-break-even](artifacts/ai-water-break-even).
-Its defaults are illustrative assumptions, not measured inputs, empirical
-probabilities, or a real-world forecast.
 
-## Accounting boundary and limitations
+## Status notice & accounting boundary
 
-This is a **global volume-based scenario comparison**, not a location-adjusted
-water balance:
+- **Exploratory placeholder parameters:** Deployment probabilities (`p_*`), AI
+  attribution shares (`alpha_*`), rebound factors (`rho_*`), and desalination
+  efficiency gains (`theta_desal`) carry `PLACEHOLDER` status in
+  `data/parameters.csv`. Unconditional joint probabilities across all simulation
+  runs must **not** be interpreted as empirical forecasts.
+- **Land-displacement proxy:** `illustrative_blue_water_displacement_share`
+  ($\phi$) is an exploratory cropland-displacement proxy anchored to Pikaar et
+  al. (2018), not a measured global agricultural blue-water displacement rate.
+- **Spatial aggregation:** Global volumes are tracked internally in cubic
+  meters ($\text{m}^3$) and displayed in cubic kilometers ($\text{km}^3 = 10^9\
+  \text{m}^3$). Regional watersheds, local scarcity, and seasonal timing are not
+  modeled; a positive global balance does not establish a local water offset.
 
-- Geographic location, region, and watershed boundaries are not modeled.
-- Water sources (freshwater, seawater, reclaimed water, etc.) are not
-  distinguished.
-- Local water scarcity, timing differences between withdrawals and savings, and
-  consumptive use versus gross withdrawals are not modeled.
-- A positive simulated net balance does **not** establish a local or ecological
-  water offset.
-- The model is not empirically validated: no real-world measurements, datasets,
-  or observations inform the default values.
+## Equations (`v0.3.0-freeze`, `global/consumption`)
+
+- **AI compute water consumption:**
+  `C(t) = (W_direct + k * W_indirect) * (1 + g1)^min(t, G1) * (1 + g2)^max(t - G1, 0)`
+  (in the `global/consumption` scenario, `W_direct_global_consumption` combines
+  Scope 1 + Scope 2 operational water and `W_indirect_global_consumption = 0`).
+- **Piecewise-linear pathway ramp:**
+  `ramp(t, L, R) = (t > L ? 1 : 0)` if `R == 0`, else `clip((t - L) / R, 0, 1)`.
+- **Desalination supply benefit:**
+  `B_desal(t) = s_desal * alpha_desal * (D_desal * theta_desal) * ramp(t, L_desal, R_desal) * (1 - rho_desal)`.
+- **Solar-food agricultural displacement benefit:**
+  `B_solar_food(t) = s_solar_food * alpha_solar_food * (phi * A_solar_food * (1 - r_solar_food)) * ramp(t, L_solar_food, R_solar_food) * (1 - rho_solar_food)`.
+
+## Sampling design, PRNG, & confidence intervals
+
+- **PRNG:** 32-bit `xoshiro128**` initialized via `SplitMix32` (pure `Math.imul`
+  integer arithmetic, no `BigInt`) with independent per-replicate seeds derived via
+  seed mixing (`FastPRNG.deriveSeed`).
+- **Replicate Latin Hypercube Sampling (`replicate_lhs`, default):** Splits
+  `N = 25,000` paths into `K = 25` independently seeded randomized LHS
+  replicates (`1,000` draws/replicate), stratifying all 20 model parameter
+  dimensions plus 2 latent deployment uniforms (`u_desal`, `u_solar_food`) and
+  inverting deterministically via `sampleInverseCdf` (`fixed`, `uniform`,
+  `triangular`, `lognormal`). Reports Student-$t$ 95% confidence intervals
+  (`df = K - 1`, `replicate_lhs_t`).
+- **Optional i.i.d. Monte Carlo (`iid_mc`):** Evaluates independent random
+  draws with binomial Wilson 95% intervals (`wilsonInterval` explicitly rejects
+  `replicate_lhs` inputs to prevent misapplied intervals).
+- **Analytics included in the worker:**
+  1. Five-statistic pointwise percentile trajectories (`p5`, `p25`, `median`,
+     `p75`, `p95`) for annual cost, annual benefit, and cumulative net balance.
+  2. Conditional break-even strata (`solar_food`, `desal`, `both`, `any`) with
+     empty-replicate tracking and exact subset subarray quantile sorting.
+  3. Paired Common-Random-Numbers (CRN) structural knockouts (`baseline`,
+     `ceiling`, `success_1`, `alpha_1`, `flat_cost`, `no_delay`, `no_rebound`,
+     `solar_food_only`, `desal_only`) with paired replicate difference CIs.
+  4. Partial Rank Correlation Coefficients (PRCC) on terminal $N(T)$ and
+     conditional break-even timing given solar-food deployment (flagging drivers
+     with $|PRCC| > 0.85$), plus the deterministic one-at-a-time tornado on
+     $N(T)$.
+  5. Interactive 2D threshold-map probability resampling preserving latent
+     deployment uniforms (`u_desal`, `u_solar_food`) and rejecting contradictory
+     axis + forced-deployment combinations.
 
 ## Architecture
 
@@ -38,138 +86,42 @@ water balance:
 artifacts/ai-water-break-even/src/
 ├── domain/
 │   ├── math/
-│   │   ├── prng.ts                # 32-bit xoshiro128** (SplitMix32 seed, Math.imul, no BigInt)
-│   │   └── statistics.ts          # In-place typed-array sorts and quantile extraction
+│   │   ├── prng.ts                 # SplitMix32-seeded xoshiro128** PRNG
+│   │   └── statistics.ts           # Subarray quantiles, exact Student-t CIs, Wilson guard, PRCC
 │   ├── model/
-│   │   ├── types.ts               # Strict domain + worker wire-protocol types
-│   │   └── simulation-engine.ts   # Monte Carlo engine, sensitivity probes, and scenarios
+│   │   ├── types.ts                # v0.3.0-freeze domain & worker wire-protocol types
+│   │   ├── parameters-catalog.ts   # Exact 20 global/consumption priors & provenance metadata
+│   │   └── simulation-engine.ts    # Physical equations, replicate_lhs, knockouts, threshold map
 │   └── worker/
-│       ├── simulation.worker.ts   # Worker entry: runs, sensitivity, scenarios
-│       └── worker-client.ts       # Typed native postMessage bridge, abortable request IDs
+│       ├── simulation.worker.ts    # 5-stage chunked Web Worker with cancellation checkpoints
+│       └── worker-client.ts        # Typed postMessage client with onerror worker recovery
 ├── components/
-│   ├── bento/                     # BentoGrid, MetricTile, ProbabilityTile
-│   ├── controls/                  # ParameterScrubber, ScenarioSelector
-│   ├── visualization/             # MainBalanceChart, SensitivityTornado, DistributionChart, ScenarioComparison
-│   └── ui/                        # Button, Tile primitives
+│   ├── bento/                      # BentoGrid, MetricTile, ProbabilityTile
+│   ├── controls/                   # ParameterScrubber, CatalogParameterControl, ScenarioSelector
+│   ├── visualization/              # MainBalanceChart, DistributionChart, SensitivityTornado,
+│   │                               # ScenarioComparison (knockouts), ThresholdMapTile
+│   └── ui/                         # Button, Tile
 ├── hooks/
-│   ├── useSimulation.ts           # Worker lifecycle, debounced dispatch, stale-state detection
-│   └── useExport.ts               # Ensemble Summary CSV / Reproducibility JSON / 3× PNG export
+│   ├── useSimulation.ts            # Debounced worker dispatch, staged progress, stale tracking
+│   └── useExport.ts                # Ensemble CSV, Reproducibility JSON, 3x Chart PNG
 ├── App.tsx
-└── index.css                      # Tailwind v4 warm editorial theme (WCAG 2.2 AA contrast)
+└── index.css                       # Tailwind v4 warm editorial theme
 ```
-
-### Runtime and responsiveness
-
-- **Off-main-thread execution.** Baseline ensembles, sensitivity probes (all 8
-  parameters), and scenario comparisons run inside a Web Worker over flat
-  `Float64Array` / `Int32Array` matrices. The worker yields to its message loop
-  between chunks, sensitivity probes, and scenarios so a superseding run aborts
-  at the next checkpoint.
-- **Native worker messaging.** Uses `postMessage` with Transferable buffers,
-  incrementing request IDs, and generation-token cancellation.
-- **Stale-result protection.** While a new configuration is computing (or if a
-  recomputation fails), the UI labels the displayed charts as the previous
-  completed run and disables CSV, JSON, and chart PNG exports until outputs
-  match the active controls.
-
-## Path equations and fixed structural assumptions
-
-- Burden: `W_b(t) = W₀ · (1 + g_ai)^t · (1 − e_water)^t`
-- Savings: `W_s(t) = S₀ · 1.022^t · (adoption · (1 − e^(−0.105 t))) · E_int · R · F_attr`
-
-Both are evaluated by iterative compounding in the inner loop and accumulated
-over `t = 1..horizon`. Two structural constants in the savings equation are
-**fixed illustrative model assumptions**, not empirical findings:
-
-- **Savings-potential growth multiplier (`1.022`/yr):** compounds the baseline
-  savings potential at +2.2% annually.
-- **Adoption saturation coefficient (`0.105`/yr):** drives the exponential
-  uptake curve `1 − e^(−0.105·t)` (half-life ≈ 6.6 years) toward the configured
-  `adoptionRate` ceiling.
-
-## Sampling assumptions
-
-Each path draws its eight parameters once, independently, and holds them
-constant for the whole horizon. There are no year-to-year random shocks, and no
-correlation between assumptions is modeled.
-
-| Parameter | Distribution | Spread |
-|---|---|---|
-| Starting water use | Log-normal multiplier | 0.12 log-space SD |
-| AI growth | Truncated normal | 0.012 SD |
-| Efficiency improvement | Truncated normal | 0.004 SD |
-| Savings potential | Log-normal multiplier | 0.16 log-space SD |
-| Intervention effectiveness | Truncated normal | 0.09 SD |
-| Adoption rate | Truncated normal | 0.10 SD |
-| Realization factor | Truncated normal | 0.09 SD |
-| Attribution fraction | Truncated normal | 0.10 SD |
-
-Boundary behavior and interpretation:
-
-- A parameter configured exactly at a sampling bound is drawn deterministically
-  at that bound (0 draws consumed) — a configured 0 disables that contribution,
-  and a share configured at 1 is always sampled as 1.
-- For log-normal parameters the configured base value is the **median** of the
-  sampled distribution (the multiplier is log-normal with median 1).
-- For truncated-normal parameters the configured value is the distribution
-  **location**, not necessarily the realized arithmetic mean after truncation.
-- Simulated probabilities describe the selected assumptions and distributions,
-  not empirically established real-world probabilities.
-
-## Sensitivity method
-
-Parameter sensitivity uses **one-at-a-time low/high perturbations** while
-holding the other seven assumptions fixed:
-
-- Volume parameters (`startingWaterUse`, `savingsPotential`): approximately
-  `±20%` of the configured base when nonzero. When the base is zero, the engine
-  uses a fallback delta equal to `min(max(step, 5% of allowed range), allowed range)`
-  — currently `40 M m³/yr` for `startingWaterUse` (`0 → 40`) and `100 M m³/yr`
-  for `savingsPotential` (`0 → 100`).
-- Rate parameters (`aiGrowthRate`, `efficiencyImprovement`): `±0.02`/yr.
-- Share parameters (`interventionEffectiveness`, `adoptionRate`,
-  `realizationFactor`, `attributionFraction`): `±0.20`.
-- All probes are clamped to legal slider bounds (`PARAMETER_LIMITS`) and capped
-  at `1,200` simulated paths. Near lower or upper parameter boundaries, the
-  resulting low/high perturbations can be asymmetric.
-- Baseline runs at `config.seed`; each parameter's low/high probe pair shares a
-  deterministic offset seed `config.seed + (index * 17 + 3)`. Because all eight
-  parameters draw sequentially from one `FastPRNG` stream and truncated-normal
-  rejection sampling (with zero draws at exact bounds) can consume a variable
-  number of draws, paired seeds give approximate variance reduction rather than
-  strict Common Random Numbers.
-- Tornado bars rank parameters by local output swing `|high − low|`. This does
-  **not** estimate variance-based global sensitivity indices or the proportion of
-  total uncertainty attributable to each parameter.
-
-## Physical-equivalent comparators
-
-The executive summary translates the median net volume at year `min(30, horizon)`
-into three contextual comparators:
-
-- **Olympic-size swimming pool (approx.):** `2,500 m³` assuming nominal
-  `50 m × 25 m × 2 m` dimensions (actual competition pool depths vary).
-- **Lake Mead reference storage:** `28,945,000 acre-feet` (`≈ 35,703.13 M m³`,
-  using `1 acre-ft = 1,233.48183754752 m³`) at elevation `1,221.4 ft`, per the
-  U.S. Bureau of Reclamation Hoover Dam FAQs. This is distinct from the
-  reservoir's high-water line at elevation `1,229 ft`.
-- **City of 500,000 residents:** an illustrative fixed benchmark of
-  `50 M m³/yr` (`≈ 274 L/person/day` across 365 days), not a universal municipal
-  water-demand figure.
 
 ## Run locally
 
-From the repository root:
+Prerequisites: [Bun](https://bun.sh/) (recommended, matches `bun.lock` and CI)
+or Node.js >= 20. From the repository root:
 
 ```bash
-npm ci
-npm run dev
+bun install --frozen-lockfile
+bun run dev
 ```
 
 ```bash
-npm run build
-npm run typecheck
-npm test
+bun run typecheck
+bun run test
+bun run build
 ```
 
 The Vite dev server binds `0.0.0.0:3000` with restricted `allowedHosts`
@@ -177,39 +129,8 @@ The Vite dev server binds `0.0.0.0:3000` with restricted `allowedHosts`
 accesses the dev server via an external hostname, pass a comma-separated list of
 exact hostnames (no wildcards) via `DEV_ALLOWED_HOSTS`.
 
-## Inputs and outputs
+## Credits & License
 
-Controls cover all eight model parameters plus horizon (10–80 years), run
-count (250–20,000), and seed, with one-click presets (Reference Case, High AI
-Burden, Aggressive Conservation, Delayed Adoption).
-
-- **Ensemble Summary CSV (`ai-water-break-even-ensemble-summary.csv`):** tidy
-  6-column summary table containing run metadata, configured assumptions,
-  year-by-year quantile summaries (`p5`, `p25`, `median`, `p75`, `p95`),
-  break-even year counts, never-crosses count, and scenario median summaries. It
-  does **not** contain individual path-level Monte Carlo observations.
-- **Reproducibility JSON (`ai-water-break-even-simulation.json`):** full
-  snapshot including `MODEL_VERSION`, structural constants, sampling
-  specifications, sensitivity method metadata, configuration, and summaries.
-- **Chart PNG:** 3× resolution rasterization of the cumulative balance chart.
-
-## Interpreting the statistics
-
-- **Sustained break-even year** — a path crosses at year T only if its net
-  balance stays ≥ 0 from T through the horizon.
-- **Median crossing year** (executive summary and scenario comparison) — the
-  median *among paths that actually reach* a sustained crossing; undefined when
-  no path crosses.
-- **Pointwise percentile intervals** (`p5–p95` and `p25–p75` in the main chart)
-  — year-specific marginal quantiles across paths at each year `t`, **not**
-  simultaneous confidence bands over entire trajectories.
-- **Independent series medians** — burden, savings, and net balance each
-  compute their own year-by-year median; median net balance does not generally
-  equal median savings minus median burden.
-- **Mean capped crossing year** (sensitivity tornado option) — the mean of
-  `min(crossing year, horizon)` over *all* paths, capping non-crossing paths at
-  the observation horizon.
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+- Reference research model: [tazwaryayyyy/ai-water-breakeven (`v0.3.0-freeze`)](https://github.com/tazwaryayyyy/ai-water-breakeven)
+- Author: [Tazwar](https://tazwaryayyyy.github.io/)
+- License: MIT — see [LICENSE](LICENSE).

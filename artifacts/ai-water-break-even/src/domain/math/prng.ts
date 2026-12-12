@@ -1,11 +1,10 @@
 /**
  * Fast 32-bit PRNG for Monte Carlo simulation.
  *
- * Seeding uses SplitMix32; the generator is xoshiro128**, the canonical
- * 32-bit adaptation of Xoroshiro128** (Blackman & Vigna, 2018). Everything
- * runs on standard JavaScript 32-bit integers via `Math.imul` — no BigInt,
- * no allocation, so the inner loop stays monomorphic under V8 and sustains
- * hundreds of millions of draws per second.
+ * Seeding uses SplitMix32; the generator is xoshiro128** (Blackman & Vigna,
+ * 2018), a 4×32-bit-state PRNG in the xoshiro family (distinct from 2×64-bit
+ * xoroshiro128**). Arithmetic uses standard 32-bit integers via `Math.imul`
+ * with no BigInt.
  */
 export class FastPRNG {
   private s0: number;
@@ -22,12 +21,26 @@ export class FastPRNG {
       z = Math.imul(z ^ (z >>> 15), 0x735a2d97);
       return (z ^ (z >>> 15)) >>> 0;
     };
-    // Reject the all-zero state, which is degenerate for xoshiro.
+    // Reject the all-zero state, which is degenerate for xoshiro128**.
     this.s0 = splitmix();
     this.s1 = splitmix();
     this.s2 = splitmix();
     this.s3 = splitmix();
     if ((this.s0 | this.s1 | this.s2 | this.s3) === 0) this.s0 = 0x9e3779b9;
+  }
+
+  /** Derive an independent deterministic seed from a master seed and indices. */
+  public static deriveSeed(...parts: number[]): number {
+    let h = 0x811c9dc5;
+    for (const part of parts) {
+      let x = part | 0;
+      x = Math.imul(x ^ (x >>> 16), 0x45d9f3b);
+      x = Math.imul(x ^ (x >>> 16), 0x45d9f3b);
+      x = x ^ (x >>> 16);
+      h ^= x;
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0) || 0x9e3779b9;
   }
 
   /** Raw 32-bit unsigned integer draw. */
@@ -53,6 +66,12 @@ export class FastPRNG {
     return this.nextUint32() / 4294967296.0;
   }
 
+  /** Random integer in [0, maxExclusive). */
+  public nextInt(maxExclusive: number): number {
+    if (maxExclusive <= 1) return 0;
+    return Math.floor(this.nextFloat() * maxExclusive);
+  }
+
   /** Standard normal draw via the Box–Muller transform. */
   public nextNormal(mean = 0, stdDev = 1): number {
     let u1 = this.nextFloat();
@@ -60,17 +79,5 @@ export class FastPRNG {
     const u2 = this.nextFloat();
     const z0 = Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
     return mean + z0 * stdDev;
-  }
-
-  /**
-   * Truncated normal draw, rejection-sampled with a bounded retry budget.
-   * Falls back to the clamped mean so the sampler can never loop forever.
-   */
-  public nextTruncatedNormal(mean: number, stdDev: number, min: number, max: number): number {
-    for (let i = 0; i < 20; i++) {
-      const v = this.nextNormal(mean, stdDev);
-      if (v >= min && v <= max) return v;
-    }
-    return Math.min(max, Math.max(min, mean));
   }
 }

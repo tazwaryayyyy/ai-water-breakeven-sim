@@ -1,33 +1,34 @@
 /**
- * Dedicated simulation worker. All Monte Carlo passes — baseline,
- * sensitivity probes, and scenario comparison — run here so the main
- * thread never blocks.
- *
- * Cancellation is an event-based generation token: every 'run' message
- * bumps `activeRequestId`; long computations chunk their work and yield to
- * the message loop between chunks, aborting as soon as their token is no
- * longer current. A new run therefore supersedes an in-flight run within
- * one chunk (~2500 paths), with no shared state to corrupt.
+ * Dedicated simulation worker for the v0.3.0-freeze two-pathway model.
+ * Baseline replicates, conditional strata, paired CRN knockouts, PRCC/tornado
+ * sensitivity, and 2D threshold-map resampling all run off the main thread.
  */
 
-import { FastPRNG } from '../math/prng';
 import {
-  SCENARIO_DEFINITIONS,
-  SIMULATION_CHUNK,
+  KNOCKOUT_SCENARIOS,
   allocateExtraction,
   allocateMatrices,
-  createSensitivityContext,
-  runScenario,
-  runSensitivityProbe,
+  allocateSampleWorkspace,
+  buildThresholdAxes,
+  computeConditionalStrata,
+  computeSensitivityAnalysis,
+  evaluateSingleKnockout,
+  evaluateThresholdCell,
+  evaluateWorkspaceRange,
+  sampleWorkspaceBlock,
   sanitizeConfig,
-  simulateChunk,
   summarizeMatrices,
-  type ScenarioPassOutcome,
+  validateThresholdAxes,
 } from '../model/simulation-engine';
-import { PARAMETER_KEYS } from '../model/types';
 import type {
+  ConditionalStratumResult,
+  KnockoutOutcome,
+  PrccDriver,
   RunRequestMessage,
-  SensitivityResult,
+  ScenarioConfig,
+  ThresholdCell,
+  ThresholdMapResult,
+  TornadoBar,
   WorkerInboundMessage,
   WorkerOutboundMessage,
 } from '../model/types';
@@ -45,7 +46,6 @@ const scope = self as unknown as WorkerScope;
 /** Token of the run that currently owns the worker; 0 means idle/cancelled. */
 let activeRequestId = 0;
 
-/** Hand control back to the message loop so queued messages can run. */
 const yieldToMessages = (): Promise<void> =>
   new Promise<void>((resolve) => {
     setTimeout(resolve, 0);
@@ -72,95 +72,251 @@ async function handleRun(request: RunRequestMessage): Promise<void> {
 
   try {
     const config = sanitizeConfig(request.config);
+    const ciMethod = config.samplingMethod === 'replicate_lhs' ? 'replicate_lhs_t' : 'iid_mc_wilson';
 
     /* ---------------------------- Baseline pass ---------------------------- */
+    const workspace = allocateSampleWorkspace(config);
     const matrices = allocateMatrices(config.simulations, config.horizon);
-    const buffers = allocateExtraction(config.simulations, config.horizon);
-    const rng = new FastPRNG(config.seed);
+    const buffers = allocateExtraction(config.simulations);
 
-    for (let from = 0; from < config.simulations; from += SIMULATION_CHUNK) {
+    const totalBlocks = workspace.repSizes.length;
+    for (let block = 0; block < totalBlocks; block++) {
       if (isStale()) return;
-      const to = Math.min(from + SIMULATION_CHUNK, config.simulations);
-      simulateChunk(config, matrices, rng, from, to);
-      post({
-        type: 'progress',
-        requestId,
-        stage: 'baseline',
-        completed: to,
-        total: config.simulations,
-      });
-      await yieldToMessages();
+      sampleWorkspaceBlock(config, workspace, block, 0);
+      const from = workspace.repOffsets[block];
+      const count = workspace.repSizes[block];
+
+      if (config.samplingMethod === 'iid_mc' && count > 2500) {
+        for (let subFrom = from; subFrom < from + count; subFrom += 2500) {
+          if (isStale()) return;
+          const subTo = Math.min(subFrom + 2500, from + count);
+          evaluateWorkspaceRange(config, workspace, matrices, subFrom, subTo);
+          post({
+            type: 'progress',
+            requestId,
+            stage: 'baseline',
+            completed: subTo,
+            total: config.simulations,
+          });
+          await yieldToMessages();
+        }
+      } else {
+        evaluateWorkspaceRange(config, workspace, matrices, from, from + count);
+        post({
+          type: 'progress',
+          requestId,
+          stage: 'baseline',
+          completed: from + count,
+          total: config.simulations,
+        });
+        await yieldToMessages();
+      }
     }
     if (isStale()) return;
 
-    const summary = summarizeMatrices(matrices, config, buffers);
+    const summary = summarizeMatrices(matrices, workspace, config, buffers);
 
-    /* -------------------------- Sensitivity pass --------------------------- */
-    let sensitivity: SensitivityResult[] = [];
+    /* ------------------------- Conditional strata -------------------------- */
+    post({
+      type: 'progress',
+      requestId,
+      stage: 'conditional',
+      completed: 0,
+      total: 1,
+    });
+    const conditional: ConditionalStratumResult[] = computeConditionalStrata(
+      matrices.breakEvenYears,
+      workspace,
+      config,
+      buffers,
+    );
+    post({
+      type: 'progress',
+      requestId,
+      stage: 'conditional',
+      completed: 1,
+      total: 1,
+    });
+    await yieldToMessages();
+    if (isStale()) return;
+
+    /* ------------------------- Paired CRN knockouts ------------------------ */
+    const knockouts: KnockoutOutcome[] = [];
+    if (request.includeKnockouts) {
+      post({
+        type: 'progress',
+        requestId,
+        stage: 'knockouts',
+        completed: 0,
+        total: KNOCKOUT_SCENARIOS.length,
+      });
+      for (let idx = 0; idx < KNOCKOUT_SCENARIOS.length; idx++) {
+        await yieldToMessages();
+        if (isStale()) return;
+        const entry = KNOCKOUT_SCENARIOS[idx];
+        knockouts.push(
+          evaluateSingleKnockout(
+            entry.id,
+            entry.label,
+            entry.description,
+            config,
+            workspace,
+            matrices.breakEvenYears,
+            buffers,
+          ),
+        );
+        post({
+          type: 'progress',
+          requestId,
+          stage: 'knockouts',
+          completed: idx + 1,
+          total: KNOCKOUT_SCENARIOS.length,
+        });
+      }
+    }
+    if (isStale()) return;
+
+    /* ----------------------- PRCC & OAT sensitivity ------------------------ */
+    let prcc: PrccDriver[] = [];
+    let tornado: TornadoBar[] = [];
     if (request.includeSensitivity) {
       post({
         type: 'progress',
         requestId,
         stage: 'sensitivity',
         completed: 0,
-        total: PARAMETER_KEYS.length,
+        total: 1,
       });
       await yieldToMessages();
       if (isStale()) return;
-      const context = createSensitivityContext(config, request.sensitivityMetric);
-      for (let index = 0; index < PARAMETER_KEYS.length; index++) {
-        await yieldToMessages();
-        if (isStale()) return;
-        sensitivity.push(
-          runSensitivityProbe(context, PARAMETER_KEYS[index], index, request.sensitivityMetric),
-        );
-        post({
-          type: 'progress',
-          requestId,
-          stage: 'sensitivity',
-          completed: index + 1,
-          total: PARAMETER_KEYS.length,
-        });
-      }
-      sensitivity.sort((a, b) => b.influence - a.influence);
+      const sens = computeSensitivityAnalysis(
+        workspace,
+        matrices.breakEvenYears,
+        matrices.finalBalances,
+        config,
+      );
+      prcc = sens.prcc;
+      tornado = sens.tornado;
+      post({
+        type: 'progress',
+        requestId,
+        stage: 'sensitivity',
+        completed: 1,
+        total: 1,
+      });
     }
     if (isStale()) return;
 
-    /* --------------------------- Scenario pass ----------------------------- */
-    let scenarioOutcomes: ScenarioPassOutcome[] = [];
-    if (request.includeScenarios) {
-      post({ type: 'progress', requestId, stage: 'scenarios', completed: 0, total: SCENARIO_DEFINITIONS.length });
-      await yieldToMessages();
-      if (isStale()) return;
-      for (let index = 0; index < SCENARIO_DEFINITIONS.length; index++) {
-        scenarioOutcomes.push(runScenario(config, SCENARIO_DEFINITIONS[index]));
+    /* ---------------------- 2D Threshold-map resampling -------------------- */
+    let thresholdMap: ThresholdMapResult | null = null;
+    if (request.includeThreshold) {
+      const { xKey, yKey, horizon, grid, nPerCell, conditional: condMode } = config.threshold;
+      const evalHorizon = Math.max(horizon, config.horizon);
+      try {
+        validateThresholdAxes(xKey, yKey, condMode);
+        const cellConfig: ScenarioConfig = {
+          ...config,
+          simulations: nPerCell,
+          nReplicates: Math.min(config.nReplicates, Math.max(2, Math.floor(nPerCell / 2))),
+        };
+        const baseWorkspace = allocateSampleWorkspace(cellConfig);
+        for (let block = 0; block < baseWorkspace.repSizes.length; block++) {
+          if (isStale()) return;
+          sampleWorkspaceBlock(cellConfig, baseWorkspace, block, 17);
+        }
+        const { xValues, yValues } = buildThresholdAxes(config, xKey, yKey, grid);
+        const trajBuffer = new Float64Array(evalHorizon);
+        const indicatorBuffer = new Float64Array(nPerCell);
+        const cells: ThresholdCell[] = [];
+
         post({
           type: 'progress',
           requestId,
-          stage: 'scenarios',
-          completed: index + 1,
-          total: SCENARIO_DEFINITIONS.length,
+          stage: 'threshold',
+          completed: 0,
+          total: xValues.length,
         });
-        await yieldToMessages();
-        if (isStale()) return;
+
+        for (let xi = 0; xi < xValues.length; xi++) {
+          await yieldToMessages();
+          if (isStale()) return;
+          const xVal = xValues[xi];
+          for (const yVal of yValues) {
+            cells.push(
+              evaluateThresholdCell(
+                cellConfig,
+                baseWorkspace,
+                xKey,
+                yKey,
+                xVal,
+                yVal,
+                horizon,
+                evalHorizon,
+                condMode,
+                trajBuffer,
+                indicatorBuffer,
+              ),
+            );
+          }
+          post({
+            type: 'progress',
+            requestId,
+            stage: 'threshold',
+            completed: xi + 1,
+            total: xValues.length,
+          });
+        }
+
+        thresholdMap = {
+          xKey,
+          yKey,
+          horizon,
+          evalHorizon,
+          grid,
+          nPerCell,
+          conditional: condMode,
+          xValues,
+          yValues,
+          cells,
+        };
+      } catch (err) {
+        thresholdMap = {
+          xKey,
+          yKey,
+          horizon,
+          evalHorizon,
+          grid,
+          nPerCell,
+          conditional: condMode,
+          xValues: [],
+          yValues: [],
+          cells: [],
+          error: err instanceof Error ? err.message : 'Invalid threshold map configuration',
+        };
       }
     }
     if (isStale()) return;
 
     const payload = {
       config,
+      samplingMethod: config.samplingMethod,
+      ciMethod,
+      nReplicates: config.samplingMethod === 'replicate_lhs' ? config.nReplicates : null,
       summary,
-      sensitivity,
-      scenarioOutcomes,
+      conditional,
+      knockouts,
+      prcc,
+      tornado,
+      thresholdMap,
       computeMs: performance.now() - started,
-    };
+    } as const;
+
     const transfer: Transferable[] = [
       summary.years.buffer,
-      summary.burdenQuantiles.buffer,
-      summary.savingsQuantiles.buffer,
+      summary.costQuantiles.buffer,
+      summary.benefitQuantiles.buffer,
       summary.balanceQuantiles.buffer,
       summary.breakEvenYearCounts.buffer,
-      ...scenarioOutcomes.map((outcome) => outcome.medianBalance.buffer),
     ];
     post({ type: 'result', requestId, payload }, transfer);
   } catch (error) {

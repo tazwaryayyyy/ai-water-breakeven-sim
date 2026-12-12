@@ -1,88 +1,108 @@
 /**
- * React 19 hook that owns the simulation lifecycle: config state, a
- * debounced dispatch to the worker (so slider drags coalesce into one run
- * each), staged progress, and explicit stale-result tracking.
- *
- * Config state is always kept sanitized (within PARAMETER_LIMITS), so the
- * values displayed in the controls are exactly the values dispatched to the
- * worker, which sanitizes again as a total-function guard.
+ * React 19 hook owning the v0.3.0-freeze simulation lifecycle: parameter bounds
+ * & run controls, debounced worker dispatch, staged progress across all five
+ * stages, and explicit stale-result detection.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { sanitizeConfig, SCENARIO_PRESETS, type ScenarioPreset } from '@/domain/model/simulation-engine';
+import { DEFAULT_CONFIG, PARAMETER_BY_KEY, PARAMETER_KEYS } from '@/domain/model/parameters-catalog';
 import {
-  DEFAULT_CONFIG,
-  PARAMETER_KEYS,
-  type ParameterKey,
-  type RunControlKey,
-  type ScenarioConfig,
-  type SensitivityMetric,
-  type SimulationResult,
+  SCENARIO_PRESETS,
+  sanitizeConfig,
+  shiftParameterBounds,
+  type ScenarioPreset,
+} from '@/domain/model/simulation-engine';
+import type {
+  ParameterBounds,
+  ParameterKey,
+  RunControlKey,
+  SamplingMethod,
+  ScenarioConfig,
+  SensitivityViewMode,
+  SimulationResult,
+  ThresholdMapConfig,
 } from '@/domain/model/types';
 import {
-  getSimulationClient,
   RequestCancelledError,
+  getSimulationClient,
   type SimulationProgress,
 } from '@/domain/worker/worker-client';
 
-/** Coalesce slider activity: one worker dispatch per pause in dragging. */
-const DISPATCH_DEBOUNCE_MS = 130;
+const DISPATCH_DEBOUNCE_MS = 140;
 
 const STAGE_OFFSETS: Record<SimulationProgress['stage'], number> = {
   baseline: 0,
-  sensitivity: 0.6,
-  scenarios: 0.85,
+  conditional: 0.48,
+  knockouts: 0.54,
+  sensitivity: 0.72,
+  threshold: 0.80,
 };
 const STAGE_WEIGHTS: Record<SimulationProgress['stage'], number> = {
-  baseline: 0.6,
-  sensitivity: 0.25,
-  scenarios: 0.15,
+  baseline: 0.48,
+  conditional: 0.06,
+  knockouts: 0.18,
+  sensitivity: 0.08,
+  threshold: 0.20,
 };
 
 export interface ComputingState {
   isComputing: boolean;
-  /** Overall fraction in [0, 1] across all stages; null when idle. */
   fraction: number | null;
   stage: SimulationProgress['stage'] | null;
 }
 
-interface CompletedRun {
-  result: SimulationResult;
-  metric: SensitivityMetric;
+export function parameterBoundsMatch(a: ParameterBounds, b: ParameterBounds): boolean {
+  return (
+    Math.abs(a.low - b.low) < 1e-12 &&
+    Math.abs(a.mode - b.mode) < 1e-12 &&
+    Math.abs(a.high - b.high) < 1e-12
+  );
 }
 
 /** Exact structural comparison of two sanitized ScenarioConfig objects. */
 export function configsMatch(a: ScenarioConfig, b: ScenarioConfig): boolean {
   for (const key of PARAMETER_KEYS) {
-    if (Math.abs(a[key] - b[key]) >= 1e-12) return false;
+    if (!parameterBoundsMatch(a.parameters[key], b.parameters[key])) return false;
   }
-  return a.horizon === b.horizon && a.simulations === b.simulations && a.seed === b.seed;
+  return (
+    a.horizon === b.horizon &&
+    a.startYear === b.startYear &&
+    a.simulations === b.simulations &&
+    a.nReplicates === b.nReplicates &&
+    a.samplingMethod === b.samplingMethod &&
+    a.seed === b.seed &&
+    Math.abs(a.kSwitch - b.kSwitch) < 1e-12 &&
+    a.threshold.xKey === b.threshold.xKey &&
+    a.threshold.yKey === b.threshold.yKey &&
+    a.threshold.horizon === b.threshold.horizon &&
+    a.threshold.grid === b.threshold.grid &&
+    a.threshold.nPerCell === b.threshold.nPerCell &&
+    a.threshold.conditional === b.threshold.conditional
+  );
 }
 
-/** Determine whether a completed result matches the active UI configuration. */
 export function isResultStale(
-  completed: { config: ScenarioConfig; metric: SensitivityMetric } | null,
+  completedConfig: ScenarioConfig | null,
   currentConfig: ScenarioConfig,
-  currentMetric: SensitivityMetric,
 ): boolean {
-  if (!completed) return false;
-  return !configsMatch(completed.config, currentConfig) || completed.metric !== currentMetric;
+  if (!completedConfig) return false;
+  return !configsMatch(completedConfig, currentConfig);
 }
 
 export function useSimulation() {
   const [config, setConfigState] = useState<ScenarioConfig>(DEFAULT_CONFIG);
-  const [sensitivityMetric, setSensitivityMetric] = useState<SensitivityMetric>('finalBalance');
-  const [completed, setCompleted] = useState<CompletedRun | null>(null);
+  const [sensitivityViewMode, setSensitivityViewMode] =
+    useState<SensitivityViewMode>('prcc_nt');
+  const [result, setResult] = useState<SimulationResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [computing, setComputing] = useState<ComputingState>({
     isComputing: true,
     fraction: null,
     stage: null,
   });
-  /** Generation counter so a slow run can never clobber a newer result. */
+
   const dispatchGeneration = useRef(0);
 
-  /** Sanitizing setter: scenario and preset values enter state already legal. */
   const setConfig = useCallback(
     (next: ScenarioConfig | ((current: ScenarioConfig) => ScenarioConfig)) => {
       setConfigState((current) =>
@@ -101,9 +121,9 @@ export function useSimulation() {
     timer = setTimeout(() => {
       client
         .execute(sanitizeConfig(config), {
+          includeKnockouts: true,
           includeSensitivity: true,
-          includeScenarios: true,
-          sensitivityMetric,
+          includeThreshold: true,
           onProgress: (progress) => {
             if (dispatchGeneration.current !== generation) return;
             setComputing({
@@ -118,7 +138,7 @@ export function useSimulation() {
         })
         .then((next) => {
           if (dispatchGeneration.current !== generation) return;
-          setCompleted({ result: next, metric: sensitivityMetric });
+          setResult(next);
           setError(null);
           setComputing({ isComputing: false, fraction: null, stage: null });
         })
@@ -134,75 +154,96 @@ export function useSimulation() {
       clearTimeout(timer);
       client.cancelPending();
     };
-  }, [config, sensitivityMetric]);
+  }, [config]);
 
-  /** Keep the selected sensitivity metric simulable under the current horizon. */
-  useEffect(() => {
-    if (config.horizon < 30 && sensitivityMetric === 'probability30') {
-      setSensitivityMetric('finalBalance');
-    } else if (config.horizon < 50 && sensitivityMetric === 'probability50') {
-      setSensitivityMetric('finalBalance');
-    }
-  }, [config.horizon, sensitivityMetric]);
+  const updateParameterNominal = useCallback((key: ParameterKey, nextNominal: number) => {
+    setConfig((current) => {
+      const def = PARAMETER_BY_KEY[key];
+      const nextBounds = shiftParameterBounds(def, current.parameters[key], nextNominal);
+      return {
+        ...current,
+        parameters: {
+          ...current.parameters,
+          [key]: nextBounds,
+        },
+      };
+    });
+  }, [setConfig]);
 
-  const updateParameter = useCallback(
-    (key: ParameterKey | RunControlKey, value: number) => {
-      setConfig((current) => ({ ...current, [key]: value }));
-    },
-    [],
-  );
+  const updateParameterBounds = useCallback((key: ParameterKey, bounds: ParameterBounds) => {
+    setConfig((current) => ({
+      ...current,
+      parameters: {
+        ...current.parameters,
+        [key]: bounds,
+      },
+    }));
+  }, [setConfig]);
+
+  const updateRunControl = useCallback((key: RunControlKey, value: number) => {
+    setConfig((current) => ({ ...current, [key]: value }));
+  }, [setConfig]);
+
+  const updateSamplingMethod = useCallback((samplingMethod: SamplingMethod) => {
+    setConfig((current) => ({ ...current, samplingMethod }));
+  }, [setConfig]);
+
+  const updateThreshold = useCallback((patch: Partial<ThresholdMapConfig>) => {
+    setConfig((current) => ({
+      ...current,
+      threshold: { ...current.threshold, ...patch },
+    }));
+  }, [setConfig]);
 
   const applyPreset = useCallback((preset: ScenarioPreset) => {
-    setConfig((current) => ({ ...current, ...preset.values }));
-  }, []);
+    setConfig((current) => preset.apply(current));
+  }, [setConfig]);
 
-  const reset = useCallback(() => setConfig(DEFAULT_CONFIG), []);
+  const reset = useCallback(() => setConfig(DEFAULT_CONFIG), [setConfig]);
 
   const newSeed = useCallback(() => {
     setConfig((current) => ({
       ...current,
       seed: Math.floor(Math.random() * 999_999_998) + 1,
     }));
-  }, []);
+  }, [setConfig]);
 
   const activePreset = useMemo(() => {
     for (const preset of SCENARIO_PRESETS) {
-      const entries = Object.entries(preset.values) as Array<[ParameterKey, number]>;
-      if (entries.every(([key, value]) => currentMatches(config, key, value))) return preset;
+      const target = sanitizeConfig(preset.apply(DEFAULT_CONFIG));
+      if (
+        PARAMETER_KEYS.every((key) =>
+          parameterBoundsMatch(config.parameters[key], target.parameters[key]),
+        )
+      ) {
+        return preset;
+      }
     }
     return null;
   }, [config]);
 
-  const result = completed?.result ?? null;
-  const resultMetric = completed?.metric ?? null;
   const isStale = useMemo(
-    () =>
-      isResultStale(
-        completed ? { config: completed.result.summary.config, metric: completed.metric } : null,
-        config,
-        sensitivityMetric,
-      ),
-    [completed, config, sensitivityMetric],
+    () => isResultStale(result?.summary.config ?? null, config),
+    [result, config],
   );
 
   return {
     config,
     setConfig,
     result,
-    resultMetric,
     isStale,
     error,
     computing,
-    sensitivityMetric,
+    sensitivityViewMode,
+    setSensitivityViewMode,
     activePreset,
-    setSensitivityMetric,
-    updateParameter,
+    updateParameterNominal,
+    updateParameterBounds,
+    updateRunControl,
+    updateSamplingMethod,
+    updateThreshold,
     applyPreset,
     reset,
     newSeed,
   };
-}
-
-function currentMatches(config: ScenarioConfig, key: ParameterKey, value: number): boolean {
-  return Math.abs(config[key] - value) < 1e-9;
 }

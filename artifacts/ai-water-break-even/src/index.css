@@ -6,7 +6,7 @@
  * a serif display face for numerals and headlines. No external
  * font fetches: the system serif stack keeps the artifact offline-safe.
  *
- * Foreground tokens are calibrated to meet WCAG 2.2 AA (>= 4.5:1)
+ * Foreground ink tokens are calibrated for high text contrast (>= 4.5:1)
  * against both --color-paper (#f6f1e7) and --color-surface (#fffdf7),
  * including tinted status surfaces.
  */

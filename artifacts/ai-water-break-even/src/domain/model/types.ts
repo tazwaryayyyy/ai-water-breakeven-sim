@@ -1,58 +1,131 @@
 /**
  * Strict domain and worker-protocol types for the AI water break-even
- * simulator. Units: all water volumes are millions of cubic meters (M m³);
- * rates and shares are fractions in [0, 1] unless a field name says percent.
+ * simulator, faithfully implementing the frozen v0.3.0-freeze specification
+ * (global / consumption scenario).
+ *
+ * Units: all physical water volumes are stored internally in exact cubic
+ * meters (m³ or m³/yr), matching model.py and data/parameters.csv. Display
+ * layers format global volumes in billion m³ (km³ = 1e9 m³).
  */
 
-/** The eight uncertain model parameters plus run controls. */
-export interface ScenarioConfig {
-  /** Annual AI operational water use at year zero (M m³/yr). */
-  startingWaterUse: number;
-  /** Annual growth of AI water demand (fraction/yr, e.g. 0.055 = 5.5%). */
-  aiGrowthRate: number;
-  /** Annual efficiency improvement of AI water intensity (fraction/yr). */
-  efficiencyImprovement: number;
-  /** Annual water that interventions could save before realization (M m³/yr). */
-  savingsPotential: number;
-  /** Share of adopted interventions that actually deliver savings. */
-  interventionEffectiveness: number;
-  /** Long-run adoption ceiling of water-saving interventions. */
-  adoptionRate: number;
-  /** Share of theoretical savings realized in practice. */
-  realizationFactor: number;
-  /** Share of realized savings credited to AI-enabled action. */
-  attributionFraction: number;
-  /** Simulated years per path (10–80). */
-  horizon: number;
-  /** Monte Carlo paths (250–20,000). */
-  simulations: number;
-  /** PRNG seed; same seed + config reproduces the run exactly. */
-  seed: number;
-}
+export const MODEL_VERSION = '0.3.0-freeze';
+
+export type ParameterDistribution = 'fixed' | 'uniform' | 'triangular' | 'lognormal';
+export type WaterBasis = 'withdrawal' | 'consumption' | 'n/a';
+export type ModelRegion = 'global' | 'us';
+export type ProvenanceStatus = 'sourced' | 'assumption' | 'PLACEHOLDER' | 'MISSING';
+export type ParameterGroup = 'ai_compute' | 'desalination' | 'solar_food';
 
 export type ParameterKey =
-  | 'startingWaterUse'
-  | 'aiGrowthRate'
-  | 'efficiencyImprovement'
-  | 'savingsPotential'
-  | 'interventionEffectiveness'
-  | 'adoptionRate'
-  | 'realizationFactor'
-  | 'attributionFraction';
+  | 'W_direct_global_consumption'
+  | 'W_indirect_global_consumption'
+  | 'g_global'
+  | 'G_global'
+  | 'g2_global'
+  | 'p_desal'
+  | 'alpha_desal'
+  | 'rho_desal'
+  | 'L_desal'
+  | 'R_desal'
+  | 'D_desal'
+  | 'theta_desal'
+  | 'p_solar_food'
+  | 'alpha_solar_food'
+  | 'rho_solar_food'
+  | 'L_solar_food'
+  | 'R_solar_food'
+  | 'illustrative_blue_water_displacement_share'
+  | 'A_solar_food_consumption'
+  | 'r_solar_food_consumption';
 
-export type RunControlKey = 'horizon' | 'simulations' | 'seed';
+export type ParameterRole =
+  | 'W_direct'
+  | 'W_indirect'
+  | 'g'
+  | 'G'
+  | 'g2'
+  | 'p_desal'
+  | 'alpha_desal'
+  | 'rho_desal'
+  | 'L_desal'
+  | 'R_desal'
+  | 'D_desal'
+  | 'theta_desal'
+  | 'p_solar_food'
+  | 'alpha_solar_food'
+  | 'rho_solar_food'
+  | 'L_solar_food'
+  | 'R_solar_food'
+  | 'illustrative_blue_water_displacement_share'
+  | 'A_solar_food'
+  | 'r_solar_food';
 
-/**
- * Outcome metrics for the sensitivity tornado. `meanCappedYear` is the mean
- * of min(crossing year, horizon) over all paths: paths that never reach
- * sustained break-even are capped at the observation horizon, not assigned
- * an artificial event time. Lower means earlier and/or more frequent
- * break-even within the horizon.
- */
-export type SensitivityMetric = 'finalBalance' | 'probability30' | 'probability50' | 'meanCappedYear';
+export type SamplingMethod = 'replicate_lhs' | 'iid_mc';
+export type CiMethod = 'replicate_lhs_t' | 'iid_mc_wilson';
 
-/** Version of the model equations and sampling scheme. */
-export const MODEL_VERSION = '1.0.0';
+export interface ParameterDefinition {
+  name: ParameterKey;
+  role: ParameterRole;
+  label: string;
+  description: string;
+  group: ParameterGroup;
+  unit: string;
+  basis: WaterBasis;
+  region: ModelRegion;
+  year: number;
+  distribution: ParameterDistribution;
+  low: number;
+  mode: number;
+  high: number;
+  domainMin: number;
+  domainMax: number;
+  step: number;
+  source: string;
+  locator: string;
+  confidence: 'A' | 'B' | 'C';
+  status: ProvenanceStatus;
+  notes: string;
+  locked?: boolean;
+}
+
+export interface ParameterBounds {
+  low: number;
+  mode: number;
+  high: number;
+}
+
+export type ThresholdConditional = 'none' | 'solar_food' | 'desal' | 'both';
+
+export interface ThresholdMapConfig {
+  xKey: ParameterKey;
+  yKey: ParameterKey;
+  horizon: number;
+  grid: number;
+  nPerCell: number;
+  conditional: ThresholdConditional;
+}
+
+export interface ScenarioConfig {
+  parameters: Record<ParameterKey, ParameterBounds>;
+  /** Simulated years per path (10–80, default 50 -> 2028..2077). */
+  horizon: number;
+  /** Baseline reference year (default 2027). */
+  startYear: number;
+  /** Total Monte Carlo paths across replicates (default 25,000). */
+  simulations: number;
+  /** Independent randomized LHS replicates K >= 2 (default 25). */
+  nReplicates: number;
+  /** Sampling design: replicate_lhs (default) or iid_mc. */
+  samplingMethod: SamplingMethod;
+  /** Master seed (default 42). */
+  seed: number;
+  /** Scope 2 indirect water switch k in [0, 1] (0 for global). */
+  kSwitch: number;
+  /** Interactive 2D threshold map axes & settings. */
+  threshold: ThresholdMapConfig;
+}
+
+export type RunControlKey = 'horizon' | 'simulations' | 'nReplicates' | 'seed';
 
 export interface ParameterLimit {
   min: number;
@@ -60,64 +133,16 @@ export interface ParameterLimit {
   step: number;
 }
 
-export const PARAMETER_KEYS: readonly ParameterKey[] = [
-  'startingWaterUse',
-  'aiGrowthRate',
-  'efficiencyImprovement',
-  'savingsPotential',
-  'interventionEffectiveness',
-  'adoptionRate',
-  'realizationFactor',
-  'attributionFraction',
-];
-
-export const PARAMETER_LIMITS: Record<ParameterKey | RunControlKey, ParameterLimit> = {
-  startingWaterUse: { min: 0, max: 800, step: 5 },
-  aiGrowthRate: { min: 0, max: 0.2, step: 0.005 },
-  efficiencyImprovement: { min: 0, max: 0.08, step: 0.002 },
-  savingsPotential: { min: 0, max: 2000, step: 10 },
-  interventionEffectiveness: { min: 0, max: 1, step: 0.01 },
-  adoptionRate: { min: 0, max: 1, step: 0.01 },
-  realizationFactor: { min: 0, max: 1, step: 0.01 },
-  attributionFraction: { min: 0, max: 1, step: 0.01 },
+export const RUN_CONTROL_LIMITS: Record<RunControlKey, ParameterLimit> = {
   horizon: { min: 10, max: 80, step: 1 },
-  simulations: { min: 250, max: 20000, step: 250 },
+  simulations: { min: 200, max: 50000, step: 500 },
+  nReplicates: { min: 2, max: 50, step: 1 },
   seed: { min: 1, max: 999999999, step: 1 },
 };
 
-export const PARAMETER_LABELS: Record<ParameterKey, string> = {
-  startingWaterUse: 'Starting AI water use',
-  aiGrowthRate: 'AI growth rate',
-  efficiencyImprovement: 'Efficiency improvement',
-  savingsPotential: 'Savings potential',
-  interventionEffectiveness: 'Intervention effectiveness',
-  adoptionRate: 'Adoption rate',
-  realizationFactor: 'Realization factor',
-  attributionFraction: 'AI attribution',
-};
+export type SensitivityViewMode = 'prcc_nt' | 'prcc_be_solar' | 'oat_tornado';
 
-export const SENSITIVITY_METRIC_LABELS: Record<SensitivityMetric, string> = {
-  finalBalance: 'Final net balance',
-  probability30: 'Break-even by year 30',
-  probability50: 'Break-even by year 50',
-  meanCappedYear: 'Mean capped crossing year',
-};
-
-export const DEFAULT_CONFIG: ScenarioConfig = {
-  startingWaterUse: 145,
-  aiGrowthRate: 0.055,
-  efficiencyImprovement: 0.03,
-  savingsPotential: 1500,
-  interventionEffectiveness: 0.65,
-  adoptionRate: 0.56,
-  realizationFactor: 0.66,
-  attributionFraction: 0.58,
-  horizon: 50,
-  simulations: 10000,
-  seed: 271828,
-};
-
-/** Five-statistic percentile envelope for one trajectory curve. */
+/** Five-statistic percentile envelope for one trajectory curve (in m³). */
 export interface PercentileSeries {
   p5: number[];
   p25: number[];
@@ -126,95 +151,155 @@ export interface PercentileSeries {
   p95: number[];
 }
 
-export interface BreakEvenProbabilities {
-  y10: number;
-  y20: number;
-  y30: number;
-  y50: number;
-}
-
-/** Cumulative-probability evaluation milestones, ascending. */
 export const PROBABILITY_MILESTONES = [10, 20, 30, 50] as const;
 export type ProbabilityMilestone = (typeof PROBABILITY_MILESTONES)[number];
 
-/**
- * Milestones that fall within the selected horizon. The engine clamps each
- * probability cutoff to the horizon, so a milestone beyond the horizon does
- * not describe a simulated period and must not be displayed.
- */
 export function applicableMilestones(horizon: number): ProbabilityMilestone[] {
-  return PROBABILITY_MILESTONES.filter((milestone) => milestone <= horizon);
+  return PROBABILITY_MILESTONES.filter((m) => m <= horizon);
 }
 
-/** Read the cumulative probability at a milestone that is within the horizon. */
-export function probabilityAt(
-  probabilities: BreakEvenProbabilities,
-  milestone: ProbabilityMilestone,
-): number {
-  switch (milestone) {
-    case 10:
-      return probabilities.y10;
-    case 20:
-      return probabilities.y20;
-    case 30:
-      return probabilities.y30;
-    case 50:
-      return probabilities.y50;
-  }
+export interface MilestoneProbability {
+  horizon: number;
+  calendarYear: number;
+  probability: number;
+  se: number | null;
+  ciLow: number;
+  ciHigh: number;
+  count: number;
 }
 
-/** Fully decoded simulation summary, ready for charts and export. */
+export type ConditionalStratumKey = 'solar_food' | 'desal' | 'both' | 'any';
+
+export interface ConditionalStratumResult {
+  pathway: ConditionalStratumKey;
+  label: string;
+  nDeployed: number;
+  pDeploy: number;
+  nEmptyReplicates: number;
+  milestones: MilestoneProbability[];
+  pNever: number;
+  ciLowNever: number;
+  ciHighNever: number;
+  beYearMedian: number | null;
+  beYearP5: number | null;
+  beYearP95: number | null;
+}
+
+export type KnockoutScenarioId =
+  | 'baseline'
+  | 'alpha_1'
+  | 'success_1'
+  | 'no_rebound'
+  | 'ceiling'
+  | 'no_delay'
+  | 'flat_cost'
+  | 'desal_only'
+  | 'solar_food_only';
+
+export interface KnockoutOutcome {
+  scenario: KnockoutScenarioId;
+  label: string;
+  description: string;
+  milestones: MilestoneProbability[];
+  /** Paired (baseline - scenario) difference stats keyed by milestone horizon. */
+  pairedDiffs: Record<
+    number,
+    {
+      mean: number;
+      se: number;
+      ciLow: number;
+      ciHigh: number;
+    }
+  >;
+  pNever: number;
+  ciLowNever: number;
+  ciHighNever: number;
+  beYearMedian: number | null;
+  nTP50: number;
+}
+
+export interface PrccDriver {
+  parameter: string;
+  label: string;
+  prcc: number | null;
+  absPrcc: number | null;
+  absCorrBreakeven: number | null;
+  absCorrBreakevenGivenSolarFood: number | null;
+  status: ProvenanceStatus | 'deployment';
+  confidence: string;
+  dominanceWarning: boolean;
+  breakevenDominanceWarning: boolean;
+}
+
+export interface TornadoBar {
+  parameter: ParameterKey;
+  label: string;
+  base: number;
+  valLow: number;
+  valHigh: number;
+  swing: number;
+  lowInput: number;
+  highInput: number;
+}
+
+export interface ThresholdCell {
+  x: number;
+  y: number;
+  p: number;
+  se: number | null;
+  ciLow: number;
+  ciHigh: number;
+}
+
+export interface ThresholdMapResult {
+  xKey: ParameterKey;
+  yKey: ParameterKey;
+  horizon: number;
+  evalHorizon: number;
+  grid: number;
+  nPerCell: number;
+  conditional: ThresholdConditional;
+  xValues: number[];
+  yValues: number[];
+  cells: ThresholdCell[];
+  error?: string;
+}
+
 export interface SimulationSummary {
   config: ScenarioConfig;
+  samplingMethod: SamplingMethod;
+  ciMethod: CiMethod;
+  nReplicates: number | null;
   years: number[];
-  burden: PercentileSeries;
-  savings: PercentileSeries;
+  calendarYears: number[];
+  cost: PercentileSeries;
+  benefit: PercentileSeries;
   balance: PercentileSeries;
   /** Count of paths whose sustained break-even year is `year`, for 1..horizon. */
   breakEvenCounts: number[];
-  /** Count of paths that never reach sustained break-even. */
   neverCount: number;
-  probabilities: BreakEvenProbabilities;
+  milestones: MilestoneProbability[];
   neverProbability: number;
+  neverCiLow: number;
+  neverCiHigh: number;
+  neverSe: number | null;
   medianBreakEvenYear: number | null;
+  beYearP5: number | null;
+  beYearP95: number | null;
   finalMedianBalance: number;
-  finalMedianBurden: number;
-  finalMedianSavings: number;
-}
-
-export interface SensitivityResult {
-  key: ParameterKey;
-  label: string;
-  /** Metric value with the parameter at its low setting. */
-  low: number;
-  /** Metric value with the parameter at its high setting. */
-  high: number;
-  /** |high − low|, the tornado bar length. */
-  influence: number;
-  /** Metric value at the untouched baseline (tornado center line). */
-  baseline: number;
-  /** Low probe value applied to the parameter (within PARAMETER_LIMITS). */
-  lowValue: number;
-  /** High probe value applied to the parameter (within PARAMETER_LIMITS). */
-  highValue: number;
-}
-
-export interface ScenarioOutcome {
-  name: string;
-  color: string;
-  description: string;
-  medianBalance: number[];
-  probability30: number;
-  probability50: number;
-  medianBreakEvenYear: number | null;
-  finalMedianBalance: number;
-  finalMedianBurden: number;
+  finalMedianCost: number;
+  finalMedianBenefit: number;
+  shareDesalBenefit: number;
+  shareSolarFoodBenefit: number;
 }
 
 export interface SimulationResult {
   summary: SimulationSummary;
-  sensitivity: SensitivityResult[];
-  scenarios: ScenarioOutcome[];
+  conditional: ConditionalStratumResult[];
+  knockouts: KnockoutOutcome[];
+  prcc: PrccDriver[];
+  tornado: TornadoBar[];
+  thresholdMap: ThresholdMapResult | null;
   computeMs: number;
 }
 
@@ -223,15 +308,15 @@ export interface SimulationResult {
 /* cloned; every message carries the requestId that issued it.         */
 /* ------------------------------------------------------------------ */
 
-export type WorkerStage = 'baseline' | 'sensitivity' | 'scenarios';
+export type WorkerStage = 'baseline' | 'conditional' | 'knockouts' | 'sensitivity' | 'threshold';
 
 export interface RunRequestMessage {
   type: 'run';
   requestId: number;
   config: ScenarioConfig;
+  includeKnockouts: boolean;
   includeSensitivity: boolean;
-  includeScenarios: boolean;
-  sensitivityMetric: SensitivityMetric;
+  includeThreshold: boolean;
 }
 
 export interface CancelRequestMessage {
@@ -241,30 +326,39 @@ export interface CancelRequestMessage {
 
 export type WorkerInboundMessage = RunRequestMessage | CancelRequestMessage;
 
-/**
- * Wire form of a simulation summary. Each quantile matrix packs the five
- * statistics row-major as [p5 · horizon | p25 · horizon | median | p75 | p95];
- * buffers are moved to the main thread via the postMessage transfer list.
- */
 export interface SummaryWire {
   years: Int32Array;
-  burdenQuantiles: Float64Array;
-  savingsQuantiles: Float64Array;
+  costQuantiles: Float64Array;
+  benefitQuantiles: Float64Array;
   balanceQuantiles: Float64Array;
   breakEvenYearCounts: Int32Array;
   neverCount: number;
-  probabilities: BreakEvenProbabilities;
+  milestones: MilestoneProbability[];
+  neverProbability: number;
+  neverCiLow: number;
+  neverCiHigh: number;
+  neverSe: number | null;
   medianBreakEvenYear: number | null;
+  beYearP5: number | null;
+  beYearP95: number | null;
   finalMedianBalance: number;
-  finalMedianBurden: number;
-  finalMedianSavings: number;
+  finalMedianCost: number;
+  finalMedianBenefit: number;
+  shareDesalBenefit: number;
+  shareSolarFoodBenefit: number;
 }
 
 export interface ResultPayload {
   config: ScenarioConfig;
+  samplingMethod: SamplingMethod;
+  ciMethod: CiMethod;
+  nReplicates: number | null;
   summary: SummaryWire;
-  sensitivity: SensitivityResult[];
-  scenarioOutcomes: Array<Omit<ScenarioOutcome, 'medianBalance' | 'description'> & { medianBalance: Float64Array }>;
+  conditional: ConditionalStratumResult[];
+  knockouts: KnockoutOutcome[];
+  prcc: PrccDriver[];
+  tornado: TornadoBar[];
+  thresholdMap: ThresholdMapResult | null;
   computeMs: number;
 }
 

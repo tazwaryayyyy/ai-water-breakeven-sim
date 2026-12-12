@@ -1,19 +1,16 @@
 /**
  * Typed, framework-free bridge to the simulation worker.
  *
- * A lazily-created singleton native Worker (no Comlink, no RPC library):
- * requests carry incrementing ids, progress events are routed back to the
- * originating call, and issuing a new request supersedes any in-flight one
- * — the client rejects the stale promise and the worker aborts its chunked
- * pass at the next yield point via the generation token.
+ * A lazily-created singleton native Worker: requests carry incrementing IDs,
+ * progress events route back to the originating call, and issuing a new request
+ * supersedes any in-flight run. On worker crash (`onerror`), the broken worker
+ * is terminated and cleared so subsequent runs spawn a fresh Worker cleanly.
  */
 
 import { unpackQuantiles } from '../model/simulation-engine';
-import { SCENARIO_DEFINITIONS } from '../model/simulation-engine';
 import type {
   ResultPayload,
   ScenarioConfig,
-  SensitivityMetric,
   SimulationResult,
   WorkerOutboundMessage,
   WorkerStage,
@@ -33,9 +30,9 @@ export interface SimulationProgress {
 }
 
 export interface ExecuteOptions {
+  includeKnockouts?: boolean;
   includeSensitivity?: boolean;
-  includeScenarios?: boolean;
-  sensitivityMetric?: SensitivityMetric;
+  includeThreshold?: boolean;
   onProgress?: (progress: SimulationProgress) => void;
 }
 
@@ -45,36 +42,44 @@ interface PendingRequest {
   onProgress?: (progress: SimulationProgress) => void;
 }
 
-/** Decode the transferred wire payload into the UI-facing result. */
 function decodeResult(payload: ResultPayload): SimulationResult {
   const { summary, config } = payload;
   const horizon = summary.years.length;
-  const simulations = config.simulations;
-  const scenarioDescription = new Map(
-    SCENARIO_DEFINITIONS.map((definition) => [definition.name, definition.description] as const),
-  );
+  const years = Array.from(summary.years);
+  const calendarYears = years.map((y) => config.startYear + y);
+
   return {
     summary: {
       config,
-      years: Array.from(summary.years),
-      burden: unpackQuantiles(summary.burdenQuantiles, horizon),
-      savings: unpackQuantiles(summary.savingsQuantiles, horizon),
+      samplingMethod: payload.samplingMethod,
+      ciMethod: payload.ciMethod,
+      nReplicates: payload.nReplicates,
+      years,
+      calendarYears,
+      cost: unpackQuantiles(summary.costQuantiles, horizon),
+      benefit: unpackQuantiles(summary.benefitQuantiles, horizon),
       balance: unpackQuantiles(summary.balanceQuantiles, horizon),
       breakEvenCounts: Array.from(summary.breakEvenYearCounts),
       neverCount: summary.neverCount,
-      probabilities: summary.probabilities,
-      neverProbability: summary.neverCount / simulations,
+      milestones: summary.milestones,
+      neverProbability: summary.neverProbability,
+      neverCiLow: summary.neverCiLow,
+      neverCiHigh: summary.neverCiHigh,
+      neverSe: summary.neverSe,
       medianBreakEvenYear: summary.medianBreakEvenYear,
+      beYearP5: summary.beYearP5,
+      beYearP95: summary.beYearP95,
       finalMedianBalance: summary.finalMedianBalance,
-      finalMedianBurden: summary.finalMedianBurden,
-      finalMedianSavings: summary.finalMedianSavings,
+      finalMedianCost: summary.finalMedianCost,
+      finalMedianBenefit: summary.finalMedianBenefit,
+      shareDesalBenefit: summary.shareDesalBenefit,
+      shareSolarFoodBenefit: summary.shareSolarFoodBenefit,
     },
-    sensitivity: payload.sensitivity,
-    scenarios: payload.scenarioOutcomes.map((outcome) => ({
-      ...outcome,
-      medianBalance: Array.from(outcome.medianBalance),
-      description: scenarioDescription.get(outcome.name) ?? '',
-    })),
+    conditional: payload.conditional,
+    knockouts: payload.knockouts,
+    prcc: payload.prcc,
+    tornado: payload.tornado,
+    thresholdMap: payload.thresholdMap,
     computeMs: payload.computeMs,
   };
 }
@@ -97,9 +102,9 @@ export class SimulationWorkerClient {
         type: 'run',
         requestId,
         config,
+        includeKnockouts: options.includeKnockouts ?? true,
         includeSensitivity: options.includeSensitivity ?? true,
-        includeScenarios: options.includeScenarios ?? true,
-        sensitivityMetric: options.sensitivityMetric ?? 'finalBalance',
+        includeThreshold: options.includeThreshold ?? true,
       });
     });
   }
@@ -132,6 +137,9 @@ export class SimulationWorkerClient {
         this.handleMessage(event.data);
       };
       this.worker.onerror = (event: ErrorEvent) => {
+        const failed = this.worker;
+        this.worker = null;
+        failed?.terminate();
         const error = new Error(event.message || 'Simulation worker failed');
         for (const entry of this.pending.values()) entry.reject(error);
         this.pending.clear();
@@ -142,7 +150,7 @@ export class SimulationWorkerClient {
 
   private handleMessage(message: WorkerOutboundMessage): void {
     const entry = this.pending.get(message.requestId);
-    if (!entry) return; // Stale event for an already-cancelled request.
+    if (!entry) return;
     switch (message.type) {
       case 'progress':
         entry.onProgress?.({
